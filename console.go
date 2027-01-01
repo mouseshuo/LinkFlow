@@ -66,6 +66,9 @@ func readRuntime(dir string) (localAccess, error) {
 	}
 	return localAccess{}, errors.New("当前目录中没有运行中的汇流实例")
 }
+func accountAction(op string) bool {
+	return op == "login" || op == "account-create" || op == "account-close" || op == "password"
+}
 func (r localAccess) call(path string, payload any) ([]byte, error) {
 	method := "GET"
 	var body io.Reader
@@ -83,7 +86,11 @@ func (r localAccess) call(path string, payload any) ([]byte, error) {
 	}
 	req.Header.Set("Authorization", "Bearer "+r.Key)
 	req.Header.Set("Content-Type", "application/json")
-	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 22 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	budget := 22 * time.Second
+	if cmd, ok := payload.(command); ok && path == "action" && accountAction(cmd.Op) {
+		budget = 55 * time.Second
+	}
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: budget, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, errors.New("无法连接本机控制台")
@@ -300,6 +307,9 @@ func (u *localUI) handle(w http.ResponseWriter, r *http.Request) {
 		if d.Decode(&v) != nil || d.Decode(&struct{}{}) != io.EOF {
 			fail(400, "无效的请求格式")
 			return
+		}
+		if accountAction(v.Op) {
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(50 * time.Second))
 		}
 		value, err := u.ctrl.ctrl(v)
 		if err != nil {

@@ -157,6 +157,7 @@ function end(text) {
     sessionStorage.removeItem("linkflow.session");
   } catch {}
 }
+const accountAction = (op) => ["login", "account-create", "password", "account-close"].includes(op);
 async function call(route, data, token = key) {
   let response;
   try {
@@ -166,7 +167,7 @@ async function call(route, data, token = key) {
       body: data == null ? null : JSON.stringify(data),
       cache: "no-store",
       redirect: "error",
-      signal: AbortSignal.timeout?.(24000),
+      signal: AbortSignal.timeout?.(route === "action" && accountAction(data?.Op) ? 55000 : 24000),
     });
   } catch {
     throw Error("本机服务未响应，请检查汇流是否仍在运行");
@@ -184,6 +185,12 @@ async function action(Op, params = {}, msg = "设置已保存", keep = false) {
   if (busy) return;
   busy = true;
   document.body.classList.add("waiting");
+  const status = accountAction(Op) && modal.open ? $("#account-progress") : null;
+  const delayed = status && setTimeout(() => {
+    if (!status.isConnected) return;
+    status.hidden = false;
+    status.textContent = Op === "login" ? "正在连接并验证设备组，请稍候…" : "正在验证账号信息，请稍候…";
+  }, 900);
   try {
     const answer = await call("action", { Op, ...params });
     if (!keep && modal.open) modal.close();
@@ -194,6 +201,8 @@ async function action(Op, params = {}, msg = "设置已保存", keep = false) {
     warn(e.message);
     return null;
   } finally {
+    if (delayed) clearTimeout(delayed);
+    if (status) status.hidden = true;
     busy = false;
     document.body.classList.remove("waiting");
   }

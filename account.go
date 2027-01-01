@@ -18,6 +18,10 @@ import (
 // is no shared directory of lab members or campus network credentials.
 const iterations = 600000
 
+// The initial message deadlines remain short. Once a valid challenge has
+// been exchanged, allow slow devices time to calculate their login proof.
+const proofTimeout = 25 * time.Second
+
 var validAccount = regexp.MustCompile("^[a-z][a-z0-9_.-]{2,31}$")
 var loginError = errors.New("登录未通过，请核对账号、密码和组主机")
 
@@ -140,10 +144,28 @@ func (a *controller) accountSettings(cmd command) (string, error) {
 
 // Limit attempts per source and per group, without retaining IPs in logs.
 type loginLimit struct {
-	mu    sync.Mutex
-	from  map[string]int
-	total int
-	reset time.Time
+	mu      sync.Mutex
+	pending int
+	from    map[string]int
+	total   int
+	reset   time.Time
+}
+
+// Leave some of the listener's short handshake slots available for paired
+// devices reconnecting while other devices are signing in.
+func (l *loginLimit) enter() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.pending >= 8 {
+		return false
+	}
+	l.pending++
+	return true
+}
+func (l *loginLimit) leave() {
+	l.mu.Lock()
+	l.pending--
+	l.mu.Unlock()
 }
 
 func (l *loginLimit) take(ip string) bool {
@@ -171,6 +193,10 @@ func (a *controller) login(l net.Listener, c *tls.Conn, w wire) {
 	if account == nil || w.Who.ID == self.ID || !a.auth.take(src) || len(w.Proof) > 1024 {
 		return
 	}
+	if !a.auth.enter() {
+		return
+	}
+	defer a.auth.leave()
 	st := c.ConnectionState()
 	cb, err := scram.NewTLSExporterBinding(&st)
 	if err != nil {
@@ -188,6 +214,9 @@ func (a *controller) login(l net.Listener, c *tls.Conn, w wire) {
 	conv := server.NewConversationWithChannelBindingRequired(cb)
 	first, err := conv.Step(w.Proof)
 	if err != nil || conv.Done() || frame(c, wire{Kind: "challenge", Proof: first}) != nil {
+		return
+	}
+	if c.SetDeadline(time.Now().Add(proofTimeout)) != nil {
 		return
 	}
 	answer, err := readFrame(c, 4096)
@@ -237,6 +266,9 @@ func authenticate(c *tls.Conn, msg wire) (wire, error) {
 	ch, err := readFrame(c, 4096)
 	// The work factor is fixed by protocol, including its upper bound.
 	if err != nil || ch.Kind != "challenge" || len(ch.Proof) > 1024 || strings.Count(ch.Proof, ",") != 2 || !strings.HasSuffix(ch.Proof, fmt.Sprintf(",i=%d", iterations)) {
+		return wire{}, loginError
+	}
+	if c.SetDeadline(time.Now().Add(proofTimeout)) != nil {
 		return wire{}, loginError
 	}
 	answer, err := conv.Step(ch.Proof)

@@ -9,7 +9,7 @@ function dialog(title, content, buttons = "", kind = "") {
   dialogType = kind;
   confirmHandler = null;
   modal.className = kind;
-  modal.innerHTML = `<div class="dialog-title"><h2 id="modal-title">${esc(title)}</h2><button class="iconbtn" data-act="close" aria-label="关闭">${icon("close")}</button></div><div class="dialog-body">${content}<div id="form-error" role="alert"></div></div>${buttons ? `<div class="dialog-foot">${buttons}</div>` : ""}`;
+  modal.innerHTML = `<div class="dialog-title"><h2 id="modal-title">${esc(title)}</h2><button class="iconbtn" data-act="close" aria-label="关闭">${icon("close")}</button></div><div class="dialog-body">${content}<p id="account-progress" class="hint" role="status" hidden></p><div id="form-error" role="alert"></div></div>${buttons ? `<div class="dialog-foot">${buttons}</div>` : ""}`;
   if (!modal.open) modal.showModal();
   modal.scrollTop = 0;
   const focus = modal.querySelector("[autofocus]");

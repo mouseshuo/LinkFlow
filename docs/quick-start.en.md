@@ -21,6 +21,8 @@ Open 登录 / 建组 on the new device.
 
 No host or multiple matches? Find your host’s address under 账号管理 → 组设置. On the sign-in screen, expand 找不到主机？手动填写地址 and enter its private IPv4 address and port (default 19467). If that fails, check host availability, network connectivity and credentials.
 
+Allow extra time for verification on slower devices. For the longer sign-in window, update both the host and the new device to 3.1.1 or later. A one-time code is also available from the host. If you switch networks, use 账号管理 → 组设置 → 更换主机地址 to select a reachable address.
+
 ## 3. Share connections and pick a device
 
 Each student signs in to the campus network independently. Test each uplink separately. A campus account may share one bandwidth cap across devices, so extra adapters or devices may not increase speed.
