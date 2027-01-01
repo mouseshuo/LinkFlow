@@ -96,6 +96,17 @@ type source struct {
 	tag, target string
 }
 
+type sourceKey struct{}
+
+// MatchesProbe is true only for a conditional range of the exact URL and
+// version accepted by probe. Redirects are rechecked before every dial.
+func MatchesProbe(r *http.Request) bool {
+	s, ok := r.Context().Value(sourceKey{}).(source)
+	return ok && s.tag != "" && s.target != "" && r.Method == http.MethodGet &&
+		r.Header.Get("Range") != "" && r.Header.Get("If-Range") == s.tag &&
+		r.URL != nil && r.URL.String() == s.target
+}
+
 func (d *download) fetch(ctx context.Context, workers int) error {
 	if workers > 1 {
 		var src source
@@ -173,7 +184,7 @@ func (d *download) parallel(ctx context.Context, src source, workers int) error 
 	workers = int(min(int64(workers), 1+(src.total-1)/chunk))
 	d.begin(src.total, workers)
 
-	ctx, cancel := context.WithCancelCause(ctx)
+	ctx, cancel := context.WithCancelCause(context.WithValue(ctx, sourceKey{}, src))
 	defer cancel(nil)
 	var wg sync.WaitGroup
 	var mu sync.Mutex

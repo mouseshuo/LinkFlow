@@ -154,8 +154,23 @@ function routerLink() {
   if (!S.RouterURL) return "";
   return `<a href="${esc(S.RouterURL)}" class="secondary" target="_blank" rel="noopener noreferrer">${icon("external", 16)}路由管理</a>`;
 }
+const dnsIssues = new Map([
+  ["virtual", "仅返回虚拟地址"],
+  ["protected", "没有可用的公网地址"],
+  ["lookup", "域名解析失败"],
+]);
+const dnsScope = "个别站点解析受限，不代表出口离线。其他站点仍可使用这条出口。";
+function recentDNS(list) {
+  const rows = [];
+  for (const [issue, reason] of dnsIssues) {
+    const names = list.filter((l) => l.DNSIssue === issue).map((l) => `<bdi>${esc(l.Name)}</bdi>`);
+    if (names.length) rows.push(`<div>${names.join("、")} · ${reason}</div>`);
+  }
+  if (!rows.length) return "";
+  return `<div class="dnsNote"><b>${icon("info", 14)}近期站点解析</b>${rows.join("")}<small>${dnsScope}</small></div>`;
+}
 function diagnosticTable(list) {
-  return `<div class="scrollTable"><table><thead><tr><th>出口</th><th>状态</th><th>速率 · ${unit}</th><th>连接</th><th>累计接收</th><th>调度权重</th></tr></thead>
+  return `${recentDNS(list)}<div class="scrollTable"><table><thead><tr><th>出口</th><th>状态</th><th>速率 · ${unit}</th><th>连接</th><th>累计接收</th><th>调度权重</th></tr></thead>
  <tbody>${list
    .map(
      (

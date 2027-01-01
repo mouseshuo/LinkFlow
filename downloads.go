@@ -90,11 +90,12 @@ func (m *transferManager) jobStatus(id string) (transferView, bool) {
 }
 
 type downloadRequest struct {
-	totals    *transferTotals
-	job       string
-	browser   *nativeRequest
-	URL, Name string
-	Workers   int
+	totals        *transferTotals
+	job           string
+	browser       *nativeRequest
+	URL, Name     string
+	Workers       int
+	UseVerifiedIP bool
 }
 
 func (m *transferManager) view() transferView {
@@ -186,7 +187,11 @@ func (a *controller) fileClient() *http.Client {
 		ResponseHeaderTimeout: 25 * time.Second, MaxResponseHeaderBytes: 64 << 10,
 		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, TLSNextProto: map[string]func(string, *tls.Conn) http.RoundTripper{},
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			return a.open(ctx, addr)
+			c, err := a.open(ctx, addr)
+			if plan := planFor(ctx, addr); err == nil && plan.used != nil && fileAddress(c).reused {
+				plan.used.Store(true)
+			}
+			return c, err
 		},
 	}
 	return &http.Client{Transport: transport, CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -220,6 +225,9 @@ func (a *controller) requestDownload(q downloadRequest) error {
 	if err != nil || !validateDownload(u) {
 		return errors.New("需要公网 HTTP 或 HTTPS 文件直链，不带登录凭据或片段")
 	}
+	if q.UseVerifiedIP && (a.solo || q.browser != nil || u.Scheme != "https") {
+		return errors.New("虚拟地址兼容只适用于设备组内手动添加的 HTTPS 下载")
+	}
 	if q.Name == "" {
 		q.Name = filepath.Base(u.Path)
 		if !safeFilename(q.Name) {
@@ -251,6 +259,9 @@ func (a *controller) requestDownload(q downloadRequest) error {
 	}
 	if !a.solo {
 		q.totals = newTransferTotals(s.Lanes)
+		if q.UseVerifiedIP {
+			q.totals.site = &verifiedSite{}
+		}
 		client.Transport = trackedTransport{client.Transport, q.totals}
 	} else if systemTransferMeter != nil {
 		q.totals = newTransferTotals(nil)
@@ -328,6 +339,9 @@ func (m *transferManager) run(ctx context.Context, cancel context.CancelFunc, cl
 		finish = systemTransferMeter(ctx, req.totals)
 	}
 	err := segments.Fetch(ctx, client, src, f, workers, report)
+	if req.totals != nil && req.totals.site != nil {
+		req.totals.site.clear()
+	}
 	if finish != nil {
 		finish()
 	}

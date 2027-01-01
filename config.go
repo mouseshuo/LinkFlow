@@ -25,7 +25,7 @@ import (
 	"unicode/utf8"
 )
 
-const version = "3.1.1"
+const version = "3.1.2"
 const peerPort = 19467
 const defaultProxy = 17839
 const deviceLimit = 32

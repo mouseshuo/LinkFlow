@@ -1040,6 +1040,16 @@ dialog[open] {
 .file-controls .primary {
   height: 40px;
 }
+.fileCompat {
+  margin-top: 10px;
+}
+.fileCompat .checkfield {
+  margin-bottom: 0;
+  padding-bottom: 0;
+}
+.fileCompat input:disabled + span b {
+  color: var(--muted);
+}
 .fileTitle {
   overflow-wrap: anywhere;
   min-width: 0;
@@ -1066,10 +1076,21 @@ dialog[open] {
   font-variant-numeric: tabular-nums;
   padding: 4px 0;
 }
-.exitShare span {
+.exitLabel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 8px;
+}
+.exitLabel > span:first-child {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+.exitLabel .tag {
+  padding: 1px 6px;
+  line-height: 1.5;
+  white-space: normal;
 }
 .exitShare i {
   border-radius: 50%;

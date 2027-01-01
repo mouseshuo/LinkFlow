@@ -26,14 +26,14 @@ LinkFlow 在一台常开的电脑上管理你的设备组。其他电脑或 Andr
 | macOS 13 及以上 | [Apple 芯片与 Intel 通用版](https://github.com/mouseshuo/LinkFlow/releases/latest/download/LinkFlow-macOS-universal.zip) | 将 `LinkFlow.app` 拖入「应用程序」并打开 |
 | Android 8 及以上 | [APK，arm64-v8a 与 x86_64](https://github.com/mouseshuo/LinkFlow/releases/latest/download/LinkFlow-Android.apk) | 安装后打开「LinkFlow 汇流」，使用系统 WebView |
 | Linux | [x64](https://github.com/mouseshuo/LinkFlow/releases/latest/download/LinkFlow-Linux-x64.tar.gz) · [ARM64](https://github.com/mouseshuo/LinkFlow/releases/latest/download/LinkFlow-Linux-arm64.tar.gz) | 解压后运行 `./linkflow`，无图形环境可用 `-headless` |
-| OpenWrt | [MIPS 小端软浮点](https://github.com/mouseshuo/LinkFlow/releases/latest/download/LinkFlow-OpenWrt-mipsle.tar.gz) | 解压后按[网关说明](docs/network.md#linux--openwrt-网关)接入。程序包不可刷入固件 |
+| OpenWrt | [MIPS 小端软浮点，实验版](https://github.com/mouseshuo/LinkFlow/releases/latest/download/LinkFlow-OpenWrt-mipsle.tar.gz) | 解压后按[网关说明](docs/network.md#linux--openwrt-网关)接入。程序包不可刷入固件 |
 | Chrome / Edge | [可选扩展](https://github.com/mouseshuo/LinkFlow/releases/latest/download/LinkFlow-Browser-Extension.zip) | 桌面版内置了扩展文件。打开「多路下载 → 设置扩展」可直接准备 |
 
 请先核对 [SHA-256 校验表](https://github.com/mouseshuo/LinkFlow/releases/latest/download/SHA256SUMS.txt)。Windows 便携版未签名。macOS 使用本地签名，未做 Apple 公证，首次打开可能出现系统提示。确认来源和校验值后，可参考 [Apple 的说明](https://support.apple.com/zh-cn/guide/mac-help/mh40616/mac)。Android 发布包使用项目独立签名。详细构建要求和验证范围见[构建与测试](docs/build.md)。
 
 ## 第一次使用
 
-已有设备建议将主机和成员都升级到 **3.1.1**。本次修复了性能较低的设备已经找到主机、但还未完成验证就提示登录失败的问题。正常升级保留本机配对信息。
+已有设备建议将主机和成员都升级到 **3.1.2**，升级时保留原配对。某个站点解析失败时，其他站点仍可使用该出口。如果「多路下载」提示某条线路仅返回虚拟地址，可为这一次 HTTPS 下载开启[虚拟地址兼容](docs/network.md#仅一个站点无法使用某条出口)。
 
 1. **在自己的电脑建组。** 选择「登录 / 建组 → 在此设备建组」，设置账号与独立密码。也可粘贴收到的账号信息，先把初始密码换成只有自己知道的密码。
 2. **加入第二台设备。** 用 Android 扫描主机二维码，或者在另一台设备登录同一 LinkFlow 账号。两台设备需要能通过私网互访。自动发现失败时可手动填地址。

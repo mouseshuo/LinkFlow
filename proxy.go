@@ -127,8 +127,11 @@ func dialWeb(parent context.Context, dest, local string) (net.Conn, error) {
 		var err error
 		ips, err = net.DefaultResolver.LookupNetIP(ctx, "ip4", host+".")
 		if err != nil {
-			return nil, err
+			return nil, lookupFailure(parent)
 		}
+	}
+	if err := checkAnswers(ips); err != nil {
+		return nil, err
 	}
 	dialer := net.Dialer{KeepAlive: 30 * time.Second, Timeout: 3500 * time.Millisecond}
 	if local != "" {
@@ -152,7 +155,7 @@ func dialWeb(parent context.Context, dest, local string) (net.Conn, error) {
 			return c, nil
 		}
 	}
-	return nil, errors.New("no usable public IPv4 address")
+	return nil, errors.New("public IPv4 connection failed")
 }
 
 // Leave room for the negotiated length without spilling into a second TLS record.

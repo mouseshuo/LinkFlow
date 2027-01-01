@@ -19,6 +19,7 @@ type exit struct {
 }
 type metric struct {
 	meter
+	sites    siteHealth
 	last     int64
 	lastGood time.Time
 	speed    float64
@@ -114,6 +115,9 @@ func (p *scheduler) describe(exits []exit, adaptive bool) []laneView {
 	for _, e := range exits {
 		m := p.stats(e.key)
 		v := laneView{ID: e.key, Name: e.name, Owner: e.owner, Available: e.available && !now.Before(m.until), Rx: m.In.Load(), Tx: m.Out.Load(), Active: m.Active.Load(), Weight: p.weight(m, adaptive, now)}
+		if e.available {
+			v.DNSIssue = m.sites.issue(now)
+		}
 		switch {
 		case !e.available:
 			v.Status = "未连接"
@@ -128,7 +132,7 @@ func (p *scheduler) describe(exits []exit, adaptive bool) []laneView {
 	}
 	return out
 }
-func (p *scheduler) reserve(opts []exit, tried map[string]bool, adaptive bool) (exit, *metric) {
+func (p *scheduler) reserve(opts []exit, tried map[string]bool, adaptive bool, key, trial uint64) (exit, *metric) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := p.clock()
@@ -137,6 +141,7 @@ func (p *scheduler) reserve(opts []exit, tried map[string]bool, adaptive bool) (
 	var dst exit
 	best := math.Inf(1)
 	win := 0
+	retry := -1
 	for j := 0; j < len(opts); j++ {
 		i := (j + p.cursor) % len(opts)
 		e := opts[i]
@@ -145,6 +150,12 @@ func (p *scheduler) reserve(opts []exit, tried map[string]bool, adaptive bool) (
 		}
 		m := p.stats(e.key)
 		if m.until.After(now) {
+			continue
+		}
+		if m.sites.skip(now, key, trial) {
+			if retry < 0 && m.sites.canProbe(key) {
+				retry = i
+			}
 			continue
 		}
 		score := float64(m.Active.Load()+1) / p.weight(m, adaptive, now)
@@ -161,6 +172,13 @@ func (p *scheduler) reserve(opts []exit, tried map[string]bool, adaptive bool) (
 			break
 		}
 	}
+	// Prefer healthy paths. If all remaining paths had transient errors,
+	// each parallel range still needs a chance to recover. Each route's
+	// tried set bounds its attempts, independently of other connections.
+	if winner == nil && retry >= 0 {
+		win, dst = retry, opts[retry]
+		winner = p.stats(dst.key)
+	}
 	if winner != nil {
 		winner.Active.Add(1)
 		p.serial++
@@ -169,15 +187,27 @@ func (p *scheduler) reserve(opts []exit, tried map[string]bool, adaptive bool) (
 	}
 	return dst, winner
 }
-func (p *scheduler) outcome(m *metric, ok bool) {
+func (p *scheduler) outcome(m *metric, key, trial uint64, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if ok {
+	if err == nil {
 		m.failed = 0
 		m.until = time.Time{}
+		delete(m.sites.blocked, key)
 		return
 	}
 	m.Active.Add(-1)
+	kind := issueCode(err)
+	if errors.Is(err, errPeerUnclassified) {
+		kind = "unclassified"
+	}
+	if kind != "" {
+		m.sites.record(p.clock(), key, kind, trial)
+		return
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return
+	}
 	m.failed++
 	if m.failed >= 2 {
 		m.until = p.clock().Add(time.Duration(min(30, 3*m.failed)) * time.Second)
@@ -189,6 +219,7 @@ func (p *scheduler) resetWait() {
 	for _, m := range p.lanes {
 		m.failed = 0
 		m.until = time.Time{}
+		m.sites = siteHealth{}
 	}
 }
 func (a *controller) exitsLocked(display bool) []exit {
@@ -248,27 +279,53 @@ func (c *measuredConn) Close() error {
 func (c *measuredConn) CloseWrite() error { return closeWrite(c.Conn) }
 
 func remoteDial(sess *yamux.Session, kind, dest string) (net.Conn, error) {
-	return guardedDial(sess, kind, dest, "")
+	return guardedDial(sess, kind, dest, "", ipPlan{})
 }
-func guardedDial(sess *yamux.Session, kind, dest, guard string) (net.Conn, error) {
+func guardedDial(sess *yamux.Session, kind, dest, guard string, plan ipPlan) (net.Conn, error) {
 	s, err := sess.OpenStream()
 	if err != nil {
 		return nil, err
 	}
 	s.SetDeadline(time.Now().Add(12 * time.Second))
-	if err = frame(s, wire{Kind: kind, Address: dest, Framed: true, SkipAck: guard}); err != nil {
+	header := wire{Kind: kind, Address: dest, Framed: true, SkipAck: guard}
+	if plan.validFor(dest) {
+		header.AskAddress = true
+		header.PublicIP = plan.ip
+		if plan.ip != "" && kind == "open" {
+			header.FileTrial = plan.trial
+		}
+	}
+	if err = frame(s, header); err != nil {
 		s.Close()
 		return nil, err
 	}
 	r, err := readFrame(s, 1024)
 	if err != nil || !r.OK {
 		s.Close()
+		if err == nil && kind == "egress" {
+			if issue := issueError(r.Error); issue != nil {
+				return nil, issue
+			}
+			// A legacy exit sends an empty failure frame, without a DNS
+			// classification. Avoid penalizing unrelated destinations.
+			if r.Error != "transport" {
+				return nil, errPeerUnclassified
+			}
+		}
 		return nil, errors.New("远端出口未能建立连接")
 	}
 	s.SetDeadline(time.Time{})
 	stream := dataStream(s, r.Framed)
+	id := ""
 	if kind == "open" && classicID.MatchString(r.Exit) {
-		return &assignedConn{stream, r.Exit}, nil
+		id = r.Exit
+	}
+	var address addressInfo
+	if header.AskAddress && publicV4(r.PublicIP) && (!r.Reused || r.PublicIP == plan.ip) {
+		address = addressInfo{ip: r.PublicIP, reused: r.Reused}
+	}
+	if id != "" || address.ip != "" {
+		return &assignedConn{Conn: stream, laneID: id, address: address}, nil
 	}
 	return stream, nil
 }
@@ -283,6 +340,8 @@ func (a *controller) route(ctx context.Context, addr, owner string) (net.Conn, e
 	adaptive := a.cfg.Adaptive
 	a.mu.Unlock()
 	tried := map[string]bool{}
+	key := siteKey(addr)
+	plan := planFor(ctx, addr)
 	for len(tried) < min(8, len(opts)) {
 		if err := scope.Err(); err != nil {
 			return nil, err
@@ -290,7 +349,7 @@ func (a *controller) route(ctx context.Context, addr, owner string) (net.Conn, e
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		e, m := a.pool.reserve(opts, tried, adaptive)
+		e, m := a.pool.reserve(opts, tried, adaptive, key, plan.trial)
 		if m == nil {
 			break
 		}
@@ -298,11 +357,11 @@ func (a *controller) route(ctx context.Context, addr, owner string) (net.Conn, e
 		var conn net.Conn
 		var err error
 		if e.peer != nil {
-			conn, err = guardedDial(e.peer, "egress", addr, e.guard)
+			conn, err = guardedDial(e.peer, "egress", addr, e.guard, plan)
 		} else {
-			conn, err = a.dial(ctx, addr, e.source)
+			conn, err = a.dialExit(ctx, addr, e.source)
 		}
-		a.pool.outcome(m, err == nil)
+		a.pool.outcome(m, key, plan.trial, err)
 		if err == nil {
 			a.load.Active.Add(1)
 			return authorizeStream(scope, &measuredConn{Conn: conn, total: a.load, lane: m, laneID: e.key})
@@ -327,7 +386,7 @@ func (a *controller) open(ctx context.Context, addr string) (net.Conn, error) {
 	scope := a.forward.ctx
 	a.mu.Unlock()
 	if memberMode && active {
-		if c, err := remoteDial(p.session, "open", addr); err == nil {
+		if c, err := guardedDial(p.session, "open", addr, "", planFor(ctx, addr)); err == nil {
 			return authorizeStream(scope, c)
 		}
 		// No client bytes have been forwarded at this point.
@@ -337,9 +396,14 @@ func (a *controller) open(ctx context.Context, addr string) (net.Conn, error) {
 	}
 	return a.dial(ctx, addr, "")
 }
-func (a *controller) exchange(s *yamux.Stream, addr string, egress, framed bool, owner string) {
+func (a *controller) exchange(s *yamux.Stream, req wire, egress bool, owner string) {
 	ctx, cancel := context.WithTimeout(a.ctx, 10*time.Second)
 	defer cancel()
+	addr, framed := req.Address, req.Framed
+	plan := incomingPlan(req)
+	if plan.dest != "" {
+		ctx = context.WithValue(ctx, ipPlanKey{}, plan)
+	}
 	var out net.Conn
 	var err error
 	if egress {
@@ -350,7 +414,7 @@ func (a *controller) exchange(s *yamux.Stream, addr string, egress, framed bool,
 		if !allowed {
 			return
 		}
-		out, err = a.dial(ctx, addr, "")
+		out, err = a.dialExit(ctx, addr, "")
 		if err == nil {
 			out, err = authorizeStream(scope, out)
 		}
@@ -358,11 +422,20 @@ func (a *controller) exchange(s *yamux.Stream, addr string, egress, framed bool,
 		out, err = a.route(ctx, addr, owner)
 	}
 	if err != nil {
-		_ = frame(s, wire{})
+		code := issueCode(err)
+		if code == "" && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			code = "transport"
+		}
+		_ = frame(s, wire{Error: code})
 		return
 	}
 	defer out.Close()
-	if frame(s, wire{OK: true, Framed: framed, Exit: assignedLane(out)}) != nil {
+	reply := wire{OK: true, Framed: framed, Exit: assignedLane(out)}
+	if plan.dest != "" {
+		info := fileAddress(out)
+		reply.PublicIP, reply.Reused = info.ip, info.reused
+	}
+	if frame(s, reply) != nil {
 		return
 	}
 	s.SetDeadline(time.Time{})

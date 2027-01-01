@@ -31,6 +31,7 @@ type device struct {
 	Status                                     string
 }
 type laneView struct {
+	DNSIssue                string `json:",omitempty"`
 	Mbps                    float64
 	ID, Name, Owner, Status string
 	Rx, Tx, Active          int64

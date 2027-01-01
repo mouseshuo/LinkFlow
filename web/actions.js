@@ -195,6 +195,7 @@ async function handleAction(op, v) {
       dialog(
         l.Name,
         cardRow("状态", l.Status) +
+          laneDNSHint(l) +
           cardRow("累计接收 / 发送", size(l.Rx) + " / " + size(l.Tx)) +
           cardRow("活跃连接", l.Active + " 条") +
           cardRow("调度权重", Number(l.Weight || 0).toFixed(2) + "×"),

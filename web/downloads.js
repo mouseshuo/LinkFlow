@@ -73,23 +73,44 @@ function downloadRoute(route, ready) {
   return badge(waiting ? route.label : "本机未加速", route.warn ? "warn" : "neutral") +
     `<span>${esc(detail)}</span><span class="spacer"></span>${chooseSelf}`;
 }
+function canUseVerifiedIP(url) {
+  if (S.Solo || classic() || !/^https:\/\/\S+$/i.test(url)) return false;
+  try {
+    return new window.URL(url).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+function syncVerifiedIP() {
+  const option = $("#file-verified-ip");
+  if (!option) return;
+  const allowed = canUseVerifiedIP(value("file-url").trim());
+  if (!allowed) option.checked = false;
+  option.disabled = !allowed || !!S.Download?.Running;
+  setHTML($("#file-compat-state"), option.checked ? "本次已开启" : allowed ? "可选" : "仅限 HTTPS");
+}
 function exitContributions(t) {
   const entries = (t.ByExit || []).filter((v) => v.Bytes > 0);
   if (!entries.length) return "";
   const sum = entries.reduce((total, row) => total + row.Bytes, 0);
   const title = t.SystemTotals ? "下载期间的出口流量" : "文件分段来源";
-  const note = t.SystemTotals
+  let note = t.SystemTotals
     ? "按系统下载计数器计算，可能包含同时进行的其他下载和协议开销。"
     : "按本文件各连接收到的响应正文统计，含重试。仅列出实际接收数据的出口。";
+  if (entries.some((v) => v.VerifiedIP === true))
+    note += "「已用兼容地址」表示该出口通过已验证的公网地址收到了本文件的数据。";
   return `<div class="byExit">
     <div class="cardtitle"><h3>${title}</h3><span class="spacer"></span><small>${entries.length} 路有流量</small></div>
     <div class="exitStack" aria-hidden="true">${entries.map((v, i) => `<i style="background:var(--c${i % 5});width:${(100 * v.Bytes) / sum}%"></i>`).join("")}</div>
-    ${entries.map((v, i) => `<div class="exitShare"><i style="background:var(--c${i % 5})"></i><span>${esc(v.Name)}</span><b>${size(v.Bytes)}</b><small>${((100 * v.Bytes) / sum).toFixed(1)}%</small></div>`).join("")}
+    ${entries.map((v, i) => `<div class="exitShare"><i style="background:var(--c${i % 5})"></i>
+      <div class="exitLabel"><span>${esc(v.Name)}</span>${v.VerifiedIP === true ? tag("已用兼容地址") : ""}</div>
+      <b>${size(v.Bytes)}</b><small>${((100 * v.Bytes) / sum).toFixed(1)}%</small></div>`).join("")}
     ${hint(note)}
   </div>`;
 }
 function renderDownloads() {
   const transfer = S.Download || {};
+  const full = !S.Solo && !classic();
   if (!$("#file-panel")) {
     body.innerHTML = `<div id="file-panel" class="wrap">
    <div class="dhero"><span class="modeIcon">${icon("down", 24)}</span><div><h2>多路下载</h2>
@@ -106,6 +127,13 @@ function renderDownloads() {
      <label class="field">并发上限<select id="workers">${[1, 4, 8, 10, 12, 16].map((v) => `<option value="${v}" ${v === (S.Solo ? 10 : 8) ? "selected" : ""}>${v} 路</option>`).join("")}</select></label>
      ${btn("file-start", "开始下载", "down", "primary")}</div>
     <small class="hint">拖入链接也可添加。仅支持公开的 HTTP / HTTPS 文件，不读取浏览器登录信息。</small>
+    ${full ? `<div id="file-dns"></div>
+    <details class="fileCompat"><summary>虚拟地址兼容 · <span id="file-compat-state"></span></summary>
+     <label class="checkfield"><input type="checkbox" id="file-verified-ip" autocomplete="off" disabled>
+      <span><b>仅为本次下载启用虚拟地址兼容</b>
+      <small>只有当某个出口的 DNS 全部返回虚拟地址（198.18.0.0/15）时，汇流才会尝试其他连接已验证的公网地址。仅限同一 HTTPS 站点的同一文件，仍会核对证书，无须修改系统 DNS。</small></span>
+     </label>
+    </details>` : ""}
     <div id="file-error" role="alert"></div>
    </section>
    <section class="card" id="file-current"></section>
@@ -116,6 +144,10 @@ function renderDownloads() {
     ${hint("并发数控制同时请求的分段数量，实际使用的网络出口取决于当前组的线路和负载。不会覆盖已有文件，切换加速设备前建议先完成当前下载。")}
    </section></div>`;
     const input = $("#file-url");
+    if (full) {
+      input.addEventListener("input", syncVerifiedIP);
+      $("#file-verified-ip").addEventListener("change", syncVerifiedIP);
+    }
     input.addEventListener("dragover", (e) => e.preventDefault());
     input.addEventListener("drop", (e) => {
       e.preventDefault();
@@ -123,13 +155,20 @@ function renderDownloads() {
       const url = (e.dataTransfer.getData("text/uri-list") || e.dataTransfer.getData("text/plain"))
         .split("\n")[0]
         .trim();
-      if (/^https?:\/\//i.test(url)) input.value = url;
+      if (/^https?:\/\//i.test(url)) {
+        input.value = url;
+        syncVerifiedIP();
+      }
     });
   }
   const route = routeState();
   const ready = downloadReady(route);
   $("#file-device").hidden = S.Solo;
   setHTML($("#file-device"), S.Solo ? "" : downloadRoute(route, ready));
+  if (full) {
+    setHTML($("#file-dns"), recentDNS(lanes()));
+    syncVerifiedIP();
+  }
   const chrome = $("#browser-option [data-act=start-chrome]");
   if (chrome) chrome.disabled = !ready;
   $("#file-panel [data-act=file-start]").disabled = transfer.Running || !ready;
@@ -173,6 +212,7 @@ async function fileAction(op, id) {
             : (await navigator.clipboard.readText()).trim();
           if (!link || link.length > 8192 || !/^https?:\/\/\S+$/i.test(link)) throw Error();
           input.value = link;
+          syncVerifiedIP();
         } catch {
           input.focus();
           throw Error("请在输入框中粘贴完整的 HTTP 或 HTTPS 文件直链");
@@ -181,7 +221,8 @@ async function fileAction(op, id) {
       }
       case "file-start": {
         if (S.Download?.Running || !downloadReady()) return;
-        const URL = value("file-url").trim();
+        const input = $("#file-url");
+        const URL = input.value.trim();
         if (!/^https?:\/\//i.test(URL)) throw Error("请先粘贴公开文件的 HTTP 或 HTTPS 直链");
         const Name = value("file-name").trim();
         if (window.LinkFlowAndroid?.listDownloads) {
@@ -192,9 +233,16 @@ async function fileAction(op, id) {
             } catch {}
           if (/\.part$/i.test(name)) throw Error("请填写不以 .part 结尾的保存名称，以便完成后导出");
         }
-        await call("download", { URL, Name, Workers: Number(value("workers")) });
-        $("#file-url").value = "";
-        $("#file-name").value = "";
+        const request = { URL, Name, Workers: Number(value("workers")) };
+        const option = $("#file-verified-ip");
+        if (option?.checked && canUseVerifiedIP(URL)) request.UseVerifiedIP = true;
+        await call("download", request);
+        if (option) option.checked = false;
+        if (input === $("#file-url")) {
+          input.value = "";
+          $("#file-name").value = "";
+          syncVerifiedIP();
+        }
         await refresh(true);
         return;
       }

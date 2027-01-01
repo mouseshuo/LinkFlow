@@ -484,6 +484,25 @@ header .iconbtn {
   background: var(--warnBg);
   color: var(--warn);
 }
+.dnsNote {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--field);
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.dnsNote b {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 4px;
+  color: var(--link);
+}
+.dnsNote small {
+  display: block;
+  margin-top: 4px;
+}
 .dot {
   display: inline-block;
   width: 6px;

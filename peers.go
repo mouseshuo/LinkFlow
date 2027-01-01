@@ -19,6 +19,9 @@ import (
 )
 
 type wire struct {
+	FileTrial                              uint64 `json:",omitempty"`
+	AskAddress, Reused                     bool   `json:",omitempty"`
+	PublicIP                               string `json:",omitempty"`
 	Exit                                   string `json:",omitempty"`
 	Ack                                    uint64 `json:",omitempty"`
 	Settling, Gateway                      bool
@@ -585,7 +588,7 @@ func (a *controller) stream(p *peer, s *yamux.Stream, fromHub bool, budget chan 
 		if !allow || req.Kind != "egress" || !validWeb(req.Address) || req.SkipAck != "" && req.SkipAck != lanKey(localLAN()) {
 			return
 		}
-		a.exchange(s, req.Address, true, req.Framed, "")
+		a.exchange(s, req, true, "")
 		return
 	}
 	a.mu.Lock()
@@ -691,7 +694,7 @@ func (a *controller) stream(p *peer, s *yamux.Stream, fromHub bool, budget chan 
 		if !allow || !validWeb(req.Address) {
 			return
 		}
-		a.exchange(s, req.Address, false, req.Framed, p.id.ID)
+		a.exchange(s, req, false, p.id.ID)
 	default:
 		a.mu.Unlock()
 	}

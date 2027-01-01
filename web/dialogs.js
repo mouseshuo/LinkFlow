@@ -16,6 +16,10 @@ function dialog(title, content, buttons = "", kind = "") {
   if (focus) setTimeout(() => focus.focus({ preventScroll: true }), 30);
 }
 const hint = (t) => `<p class="hint">${esc(t)}</p>`;
+function laneDNSHint(l) {
+  const reason = dnsIssues.get(l.DNSIssue);
+  return reason ? cardRow("近期站点解析 · " + reason, dnsScope) : "";
+}
 const formField = (label, id, placeholder = "", value = "", type = "text", max = 128, other = "") =>
   `<label class="field">${esc(label)}<input type="${type}" id="${id}" placeholder="${esc(placeholder)}" value="${esc(value)}" maxlength="${max}" autocomplete="${type === "password" ? "new-password" : "off"}" spellcheck="false" ${other}></label>`;
 const checkBox = (id, title, text, checked = false) =>

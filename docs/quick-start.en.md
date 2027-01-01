@@ -35,6 +35,8 @@ Each student signs in to the campus network independently. Test each uplink sepa
 
 Each connection uses one uplink. Concurrent connections can use several. Check 网络出口 for traffic.
 
+Check 文件分段来源 to see which devices delivered bytes for a specific file. If an exit only resolves a site to synthetic addresses in `198.18.0.0/15`, expand 虚拟地址兼容 for a manual HTTPS download. This opt-in setting lets an exit try a public address already used for a verified HTTPS response for that file. It applies only to the current transfer. The original hostname, certificate checks and system DNS settings stay in place. Update all devices to 3.1.2 or later.
+
 - **Built-in downloader (多路下载).** Wait for 本机已加速, paste a public HTTP or HTTPS file URL and select 开始下载. It ignores browser sessions and tries a single connection if byte ranges or file version checks are unavailable. The standalone downloader uses the current system network.
 - **Other apps.** Copy the address and port from 偏好设置 → 本机代理 into the app’s HTTP or SOCKS5 proxy settings. Only configured apps use this proxy. It supports public IPv4 destinations on TCP ports 80, 443, 8080 and 8443.
 
