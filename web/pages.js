@@ -1,0 +1,325 @@
+"use strict";
+function cardRow(title, text, control = "", ico = "") {
+  return `<div class="option">${ico ? `<span class="platform">${icon(ico)}</span>` : ""}<div><b>${esc(title)}</b><small>${esc(text)}</small></div>${control}</div>`;
+}
+function hero(d, detail = false) {
+  const isLocal = d?.ID === S.LocalID,
+    isHost = d?.ID === S.HostID;
+  const name = d?.Name || "等待连接";
+  const route = routeState();
+  const network = S.Online && S.Mode !== "off";
+  const target = detail ? d?.Platform || "设备" : route.active ? "当前加速设备" : route.off ? "当前设备" : route.label;
+  let primary;
+  if (detail) {
+    primary = network && d.ID === S.Target
+      ? btn("mode", "恢复原网络", "power", "secondary", "off", can() ? "" : "disabled")
+      : btn("choose", "加速此设备", "flash", "primary", d.ID, can() && d.Ready && d.Online ? "" : "disabled");
+  } else if (!member() && !classic() && devices().length === 1) {
+    primary = S.AccountID
+      ? btn("account", "连接新设备", "plus", "primary")
+      : btn("account", "登录 / 建组", "hub", "primary");
+  } else {
+    primary = btn("pick", "切换设备", "switch", "primary", "", can() ? "" : "disabled");
+  }
+  const second = detail
+    ? d.Platform === "OpenWrt" && S.RouterURL
+      ? routerLink()
+      : isLocal
+        ? btn("rename", "修改名称", "edit", "textbtn")
+        : btn("copyid", "复制设备 ID", "copy", "textbtn", d.ID)
+    : network
+      ? btn("mode", "恢复原网络", "power", "textbtn", "off", can() ? "" : "disabled")
+      : btn("access", classic() ? "兼容模式" : "接入指南", "info", "textbtn");
+  return `<div class="hero">${artwork(d?.Platform)}<div class="heroText">
+ <div class="caption">${icon(detail ? "computer" : "pulse", 16)}${esc(target)}</div>
+ <div class="heroName"><h2 title="${esc(name)}">${esc(name)}</h2>${d ? tag(detail ? deviceStatus(d) : isLocal ? "本机" : isHost ? "主机" : d.Platform || "接入端") : ""}</div>
+ <div class="buttons">${primary}${second}</div></div></div>`;
+}
+function modes() {
+  const selected = routeState().active ? S.Mode : "";
+  const localText = classic() ? "主机双网卡" : S.Extra?.length ? `${S.Extra.length} 个指定出口` : "仅使用主机出口";
+  const values = [
+    ["pool", "flash", classic() ? "多线路并发" : "按连接分配出口"],
+    ["local", "switch", localText],
+    ["rules", "rules", classic() ? "按程序名单分配" : "按域名名单分配"],
+  ];
+  return `<div class="modes">${values
+    .map(
+      ([
+        k,
+        i,
+        sub,
+      ]) => `<button type="button" data-act="mode" data-value="${k}" aria-pressed="${selected === k}" class="mode ${k} ${selected === k ? "selected" : ""}" ${can() ? "" : "disabled"}>
+ <span class="modeIcon">${icon(i, 21)}</span><span><b>${modeName(k)}</b><small>${esc(sub)}</small></span>
+ ${selected === k ? `<i class="checked">${icon("check", 13)}</i>` : ""}</button>`,
+    )
+    .join("")}</div>`;
+}
+function chart() {
+  const now = latest.t,
+    range = period * 1000,
+    k = unit === "Mbps" ? 1 : 8,
+    sel = samples.filter((s) => s.t >= now - range);
+  const left = 38,
+    w = 460,
+    top = 12,
+    h = 147;
+  const x = (t) => left + Math.max(0, 1 - (now - t) / range) * w;
+  const maxval = Math.max(1, ...sel.map((s) => Math.max(s.rx, s.tx) / k));
+  const mag = 10 ** Math.floor(Math.log10(maxval));
+  const cap =
+    [1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10, 12].map((n) => n * mag).find((n) => n >= maxval * 1.06) || maxval;
+  const y = (v) => top + h - (h * (v / k)) / cap;
+  const grid = [0, 1, 2, 3, 4]
+    .map((i) => {
+      const label = (cap * i) / 4;
+      return `<line x1="${left}" y1="${top + h - (i * h) / 4}" x2="${left + w}" y2="${top + h - (i * h) / 4}" stroke-dasharray="3 4"/>
+  <text x="30" y="${top + h + 4 - (i * h) / 4}" text-anchor="end">${Number(label.toFixed(2))}</text>
+  <text x="${left + (w * i) / 4}" y="181" text-anchor="${i === 0 ? "start" : i === 4 ? "end" : "middle"}">${i === 4 ? "现在" : i === 0 ? "−" + period / 60 + " 分" : "−" + (period * (4 - i)) / 4 + " 秒"}</text>`;
+    })
+    .join("");
+  function line(key, color) {
+    const poly = sel.map((v) => x(v.t).toFixed(1) + "," + y(v[key]).toFixed(2)).join(" ");
+    return `${key === "rx" ? `<polygon fill="url(#rxfill)" points="${x(sel[0].t)},${top + h} ${poly} ${left + w},${top + h}"/>` : ""}
+  <polyline points="${poly}" stroke="${color}" stroke-linejoin="round" stroke-linecap="round" stroke-width="${key === "rx" ? 2.2 : 1.8}" fill="none"/>
+  <circle cx="${left + w}" cy="${y(latest[key])}" r="3.8" stroke="var(--panel)" stroke-width="1.8" fill="${color}"/>`;
+  }
+  return `<div id="plot" aria-label="接收与发送速率曲线">
+ <svg viewBox="0 0 510 190" preserveAspectRatio="none" aria-hidden="true">
+ <defs><linearGradient id="rxfill" x2="0" y2="1"><stop stop-color="var(--accent)" stop-opacity=".22"/><stop offset="1" stop-color="var(--accent)" stop-opacity=".015"/></linearGradient></defs>
+ <g class="grid">${grid}</g>${line("rx", "var(--accent)")}${line("tx", "var(--teal)")}</svg>
+ <div class="cursor" hidden><div></div></div></div>`;
+}
+function plotHover() {
+  const el = $("#plot");
+  if (!el) return;
+  const cursor = el.querySelector(".cursor");
+  cursor.hidden = true;
+  if (hover == null) return;
+  const rect = el.getBoundingClientRect(),
+    scale = (((hover - rect.left) * 510) / rect.width - 38) / 460;
+  if (scale < 0 || scale > 1) return;
+  const t = latest.t - (1 - scale) * period * 1000;
+  const point = samples.reduce((v, z) => (Math.abs(z.t - t) < Math.abs(v.t - t) ? z : v), samples[0]);
+  if (Math.abs(point.t - t) > Math.max(2500, period * 16)) return;
+  cursor.style.left = ((38 + 460 * scale) / 510) * 100 + "%";
+  cursor.hidden = false;
+  cursor.classList.toggle("right", scale > 0.6);
+  const k = unit === "Mbps" ? 1 : 8;
+  cursor.firstElementChild.textContent = `${new Date(point.t).toLocaleTimeString("zh-CN", { hour12: false })}\n接收  ${fmt(point.rx / k)} ${unit}\n发送  ${fmt(point.tx / k)} ${unit}`;
+}
+function telemetry() {
+  const k = unit === "Mbps" ? 1 : 8;
+  return `<div class="cardtitle"><h3>实时流量</h3><span class="spacer"></span>
+ ${btn("period", period / 60 + " 分钟", "", "tiny")}${btn("unit", unit, "", "tiny blue")}</div>
+ <div class="numbers">${[
+   ["接收", fmt(latest.rx / k), "rx"],
+   ["发送", fmt(latest.tx / k), "tx"],
+   ["连接数", S.Connections, ""],
+ ]
+   .map(([n, v, c]) => `<div><small><i class="dot ${c}"></i>${n}</small><strong>${v}</strong></div>`)
+   .join("")}</div>
+ ${chart()}
+ <div class="cardfoot"><span>本次接收　${size(S.Rx)}</span><span class="spacer"></span>${btn("access", classic() ? "旧版主机" : backendName(S.Backend), "link", "linkbtn")}</div>`;
+}
+function exits() {
+  const total = lanes().reduce((n, l) => n + (latest.byLane[l.ID] || 0), 0);
+  const list = lanes()
+    .map((lane, i) => {
+      const dev = devices().find((d) => d.ID === lane.Owner);
+      const val = latest.byLane[lane.ID] || 0,
+        pct = total ? Math.round((val / total) * 100) : 0;
+      const ico = lane.ID === "default" || lane.ID.startsWith("nic-") ? "wifi" : symbol(dev);
+      return `<button class="lane" type="button" data-act="lane" data-value="${esc(lane.ID)}" style="--tone:var(--c${i % 5})">
+   <span class="platform">${icon(ico, 16)}</span><span class="laneBody"><b><i class="dot ${lane.Available ? "up" : ""}"></i>${esc(lane.Name)}</b>
+   <span class="bar"><i style="width:${pct}%"></i></span></span><span class="rate">${lane.Available ? fmt(val / (unit === "Mbps" ? 1 : 8)) : esc(lane.Status || "未连接")}</span></button>`;
+    })
+    .join("");
+  return `<div class="cardtitle"><h3>网络出口</h3><small>${available().length} / ${lanes().length}</small><div class="spacer"></div><small>${unit}</small></div>
+ <div class="lanes">${list || empty("暂无出口", "hub")}</div>
+ <div class="cardfoot">调度策略<span class="spacer"></span>${btn("policy", S.Policy || "待连接", "switch", "linkbtn", "", can() ? "" : "disabled")}</div>`;
+}
+function overview() {
+  if (!$("#overview")) {
+    body.innerHTML =
+      '<div id="overview" class="wrap"><div id="mainHero"></div><div id="modePanel"></div><div class="columns"><section class="card telemetry"></section><section class="card exits"></section></div></div>';
+  }
+  setHTML($("#mainHero"), hero(chosen()));
+  setHTML($("#modePanel"), modes());
+  setHTML($(".telemetry"), telemetry());
+  setHTML($(".exits"), exits());
+  plotHover();
+}
+function routerLink() {
+  if (!S.RouterURL) return "";
+  return `<a href="${esc(S.RouterURL)}" class="secondary" target="_blank" rel="noopener noreferrer">${icon("external", 16)}路由管理</a>`;
+}
+function diagnosticTable(list) {
+  return `<div class="scrollTable"><table><thead><tr><th>出口</th><th>状态</th><th>速率 · ${unit}</th><th>连接</th><th>累计接收</th><th>调度权重</th></tr></thead>
+ <tbody>${list
+   .map(
+     (
+       l,
+     ) => `<tr><td>${btn("lane", l.Name, "", "linkbtn", l.ID)}</td><td>${badge(l.Status, l.Available ? "" : "neutral")}</td>
+ <td>${l.Available ? fmt((latest.byLane[l.ID] || 0) / (unit === "Mbps" ? 1 : 8)) : "—"}</td><td>${l.Active}</td><td>${size(l.Rx)}</td><td>${Number(l.Weight || 0).toFixed(2)}×</td></tr>`,
+   )
+   .join("")}</tbody></table></div>`;
+}
+function renderDevice() {
+  const d = devices().find((v) => v.ID === focusID);
+  const mine = d.ID === S.LocalID,
+    root = d.ID === S.HostID;
+  const own = lanes().filter((l) => l.Owner === d.ID);
+  const tabs = [
+    ["detail", "设备信息"],
+    ["traffic", "线路状态"],
+    ["tools", "更多操作"],
+  ];
+  const items = [
+    ["系统", d.Platform || "未知"],
+    ["角色", root ? "主机" : mine ? "本机" : "接入端"],
+    ["当前状态", deviceStatus(d)],
+    ["提供出口", d.Share ? "是" : "否"],
+    ["往返时间", d.Online && !root && !classic() ? (d.RTT || "< 1") + " ms" : "—"],
+    ["已有出口", own.length + " 条"],
+  ];
+  let data = `<div class="facts">${items.map(([k, v]) => `<div><span>${k}</span><b>${esc(v)}</b></div>`).join("")}</div>`;
+  if (activeTab === "traffic") data = own.length ? diagnosticTable(own) : empty("此设备目前没有提供出口", "hub");
+  if (activeTab === "tools")
+    data =
+      cardRow("设备标识", d.ID, btn("copyid", "复制", "copy", "secondary", d.ID)) +
+      (mine ? cardRow("接入方式", backendName(S.Backend), btn("access", "设置", "settings")) : "") +
+      (!mine && !root && !member() && !classic()
+        ? cardRow(
+            "撤销配对",
+            "移除后需用新连接码或当前账号密码重新加入。",
+            btn("forget", "移除设备", "trash", "danger", d.ID),
+          )
+        : "") +
+      (d.Platform === "OpenWrt"
+        ? cardRow("路由管理", "仅本机保存管理地址。", routerLink() || btn("router", "添加地址", "plus"))
+        : "");
+  return `${hero(d, true)}<div class="tabs">${tabs.map(([k, t]) => btn("tab", t, "", activeTab === k ? "active" : "", k)).join("")}</div><section class="card flat">${data}</section>`;
+}
+function settings() {
+  const home = !classic() && !member();
+  const mode = backendName(S.Backend);
+  const port = S.Proxy ? S.Proxy + " · HTTP / SOCKS5" : "服务未启动";
+  const themeText = { auto: "跟随系统", light: "浅色", dark: "深色" }[theme];
+  const right = `<div class="buttons">${routerLink()}${btn("router", S.RouterURL ? "更改" : "添加地址", S.RouterURL ? "edit" : "plus")}</div>`;
+  let connection = classic()
+    ? cardRow("已配对的旧版控制端", "读取原主机的设备列表和调度状态。", btn("access", "使用说明", "info"), "hub")
+    : cardRow(
+        mode,
+        port,
+        `<div class="buttons">${btn("copyproxy", "复制", "copy")}${btn("access", "接入指南", "arrow")}</div>`,
+        "link",
+      ) +
+      cardRow(
+        "接入方式",
+        S.Enabled ? "请先恢复原网络再更改。" : "选择此机作为加速对象时生效。",
+        btn("backend", "选择方式", "settings", "secondary", "", S.Enabled ? "disabled" : ""),
+        "switch",
+      );
+  if (home)
+    connection +=
+      cardRow(
+        "主机出口",
+        S.Extra?.length ? `已选择 ${S.Extra.length} 张网卡` : "使用系统默认出口。",
+        btn("interfaces", "选择网卡", "wifi"),
+        "hub",
+      ) +
+      cardRow(
+        "设备配对",
+        S.Listen ? "配对入口已开启，监听私有网卡。" : "仅本机可访问，创建邀请后开放配对。",
+        `<div class="buttons">${S.Listen && devices().length === 1 ? btn("closehub", "关闭监听") : ""}${btn("pair", "添加设备", "plus")}</div>`,
+        "computer",
+      );
+  if (member())
+    connection +=
+      cardRow(
+        "共享本机出口",
+        "允许组内选中的设备使用本机带宽。",
+        btn("share", S.Share ? "已开启" : "已关闭", "", "toggle " + (S.Share ? "on" : "")),
+        "hub",
+      ) +
+      cardRow("退出设备组", "会通知主机移除此设备。离线退组后，可在主机手动移除。", btn("leave", "退出设备组", "", "danger"), "power");
+  const b = S.Bridge || {};
+  return `<section class="card options"><h3>LinkFlow 账号</h3>
+ ${cardRow(S.AccountName || "登录或创建独立设备组", S.AccountName ? (S.LocalHost ? "本机是此设备组的主机" : "已自动保存本机的登录凭据") : "每个人只使用自己的主机和网络。", btn("account", S.AccountName ? "账号管理" : "登录 / 建组", "hub"), "hub")}
+ ${cardRow("批量生成账号", "离线生成并分别交给同学。不会关联你的设备。", btn("issue", "生成账号", "plus"), "grid")}</section>
+ <section class="card options"><h3>本机与连接</h3>
+ ${cardRow(S.Name, role(), btn("rename", "重命名", "edit"), "computer")}${connection}</section>
+ <section class="card options"><h3>路由与联动</h3>
+ ${cardRow("路由管理", S.RouterURL ? "管理入口只保存在这台设备上。" : "保存路由器的局域网管理地址。", right, "router")}
+ ${cardRow("米家开关 · 可选", b.Enabled ? b.State + " · " + (b.Active ? "已开启加速" : "未接管") + (b.Last ? " · " + b.Last : "") : "未启用，未连接第三方服务。", btn("switch-info", "查看详情", "arrow"), "cloud")}
+ </section><section class="card options"><h3>外观与应用</h3>
+ ${cardRow("外观模式", themeText, btn("themes", "选择主题", "moon"), "sun")}
+ ${cardRow("关于汇流", "LinkFlow " + S.Version + " · MIT", btn("about", "关于", "info"), "info")}
+ ${cardRow("退出汇流", classic() ? "停止本机控制台，保留远端主机当前状态。" : "停止本机服务，释放临时接入。", btn("quit", "退出", "power", "danger"), "power")}</section>`;
+}
+function renderEvents() {
+  if (!$("#events")) {
+    body.innerHTML = `<div class="wrap" id="events"><section class="card"><div class="tools"><input id="event-filter" type="search" placeholder="搜索运行记录" aria-label="搜索运行记录" maxlength="60"><select id="filter-kind" aria-label="事件类型"></select><span class="spacer"></span>${btn("export", "导出 CSV", "down")}</div><div id="event-rows"></div></section></div>`;
+    $("#event-filter").value = eventText;
+  }
+  const list = S.Events || [],
+    kinds = [...new Set(list.map((e) => e.Kind))].filter(Boolean);
+  if (!kinds.includes(eventKind)) eventKind = "";
+  setHTML(
+    $("#filter-kind"),
+    ["", ...kinds].map((v) => `<option value="${esc(v)}">${esc(v || "全部类型")}</option>`).join(""),
+  );
+  $("#filter-kind").value = eventKind;
+  const rows = list.filter(
+    (e) =>
+      (!eventKind || e.Kind === eventKind) && e.Message.toLowerCase().includes(eventText.trim().toLowerCase()),
+  );
+  const results = rows
+    .map(
+      (e) =>
+        `<div class="event"><time>${new Date(e.At).toLocaleString("zh-CN", { hour12: false })}</time>${tag(e.Kind || "事件", e.Kind === "异常" ? "warn" : "")}<span>${esc(e.Message)}</span></div>`,
+    )
+    .join("");
+  setHTML(
+    $("#event-rows"),
+    `<p class="hint">共 ${rows.length} 条记录。导出包含当前会话的全部可见记录。</p>` +
+      (results || empty("没有匹配的运行记录", "history")),
+  );
+}
+function renderPage() {
+  if (page === "downloads" && !classic()) {
+    renderDownloads();
+    return;
+  }
+  if (page === "overview") {
+    overview();
+    return;
+  }
+  if (page === "events") {
+    renderEvents();
+    return;
+  }
+  const doms = S.Domains || [];
+  let html = "";
+  if (page === "diagnose") {
+    html = `<section class="card options"><h3>连接概况</h3>
+  ${cardRow(`${devices().filter((d) => d.Online).length} / ${devices().length} 台设备在线`, S.Issue || S.Note || "检测已配对设备的响应，清除线路重试等待。", btn("check", "检测线路", "pulse", "secondary", "", can() ? "" : "disabled"), "pulse")}
+  ${cardRow("调度方式", S.Adaptive ? "根据近期传输速度和活跃连接分配新连接。" : "在可用线路之间轮流分配。", btn("policy", S.Policy || "选择", "switch", "secondary", "", can() ? "" : "disabled"), "hub")}
+  </section><section class="card"><div class="cardtitle"><h3>出口状态</h3><div class="spacer"></div>${btn("unit", unit, "", "tiny blue")}</div>${diagnosticTable(lanes())}
+  <p class="hint">可用表示已具备分配条件。实际速度受目标服务器、接入方式和各条线路的共享带宽影响。</p></section>`;
+  }
+  if (page === "rules") {
+    const old = classic();
+    html = `<section class="card options"><h3>${modeName("rules")}</h3>
+  ${cardRow(old ? "沿用主机的下载程序名单" : "使用域名及其子域名匹配", old ? "请在旧版主机上编辑名单。" : "主机代理将匹配的连接分给可用出口，其他连接走默认网络。", btn("mode", S.Mode === "rules" ? "恢复原网络" : "启用分流", "rules", "primary", S.Mode === "rules" ? "off" : "rules", can() ? "" : "disabled"), "rules")}</section>`;
+    if (!old)
+      html += `<section class="card"><div class="cardtitle"><h3>域名名单</h3><small>${doms.length} / 256</small><div class="spacer"></div>${btn("domains", "编辑名单", "edit", "secondary", "", can() ? "" : "disabled")}</div>
+  <div class="domain-list">${doms.map((v) => `<code>${esc(v)}</code>`).join("") || empty(S.Manage ? "暂未添加域名" : "需要主机管理权限")}</div>
+  <p class="hint">应用需要把域名交给代理。只收到 IP 地址时，无法按域名匹配。</p></section>`;
+  }
+  if (page === "settings") html = settings();
+  if (page === "device") html = renderDevice();
+  if (!$("#other")) body.innerHTML = '<div id="other" class="wrap"></div>';
+  setHTML($("#other"), html);
+}

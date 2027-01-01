@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>汇流多路下载</title>
+  <link rel="stylesheet" href="popup.css">
+  <script type="module" src="popup.js"></script>
+</head>
+<body>
+  <header>
+    <img src="icon48.png" width="38" height="38" alt="">
+    <h1>汇流 <small>LinkFlow</small></h1>
+    <button id="status" title="重新检测本机连接" aria-live="polite">检测中…</button>
+  </header>
+  <main>
+    <section class="intro">
+      <h2>右键下载公开文件</h2>
+      <p>在链接上选择「用汇流多路下载」</p>
+      <p class="folder"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 7V5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zM3 10h18"/></svg>Downloads / LinkFlow</p>
+    </section>
+    <p id="notice" role="status" hidden></p>
+    <p id="result" role="status" hidden></p>
+    <section class="auto">
+      <div class="row">
+        <h2><label for="enabled">自动加速大文件</label></h2>
+        <input id="enabled" type="checkbox" role="switch" disabled>
+      </div>
+      <p>仅限指定 HTTPS 域名下超过 8 MiB 的公开直链。不会携带登录信息。</p>
+      <div id="editor" hidden>
+        <form>
+          <input id="domain" aria-label="精确域名" placeholder="files.example.com" maxlength="253" autocomplete="off" spellcheck="false" required>
+          <button type="submit">添加</button>
+        </form>
+        <ul id="list"></ul>
+        <p id="empty">尚未添加域名，下载仍由浏览器处理。</p>
+        <p>浏览器会先暂停原下载。若加速失败，浏览器会继续下载。手动取消后，汇流仍可能保存文件。</p>
+      </div>
+      <p id="error" role="alert" hidden></p>
+    </section>
+  </main>
+</body>
+</html>

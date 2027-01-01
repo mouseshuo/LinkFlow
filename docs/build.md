@@ -1,0 +1,78 @@
+# 构建与测试
+
+[返回项目](../README.md) · [安全与隐私](../SECURITY.md)
+
+从项目根目录运行命令。Go 模块要求 1.25 或更高版本，发布构建使用 Go 1.26.12 和 Python 3.14。测试使用临时目录和本机环回连接，不需要真实路由器、米家或校园网账号。
+
+## 本地开发
+
+```sh
+go mod download
+go mod verify
+go test -count=1 -timeout 180s ./...
+go vet ./...
+go run .
+```
+
+使用支持竞态检测的本机工具链时，可额外执行 `go test -race -timeout 180s ./...`。Windows 需要相应的 C 工具链。测试多个客户端时，为每个进程分配独立的数据目录和代理端口。
+
+```sh
+go run . -data-dir ./build/host -proxy 0 -name Studio
+go run . -data-dir ./build/guest -proxy 0 -name Notebook
+```
+
+浏览器扩展的逻辑测试使用 Node.js 20 或更高版本，不需要安装依赖。
+
+```sh
+cd browser-extension
+node --test
+```
+
+## Windows、Linux 和 OpenWrt
+
+```sh
+python scripts/package.py
+```
+
+需要 Python 3.10 或更高版本。脚本将 Go 客户端交叉编译为 Windows x64、Windows ARM64、Linux x64、Linux ARM64 和 Linux MIPS 小端软浮点。桌面控制台的静态资源和扩展运行文件直接嵌入程序。打包时按清单加入使用说明、许可证和第三方声明，输出到 `dist`。
+
+只构建一个目标时，可以执行 `python scripts/package.py --target windows-amd64`，其他目标名称见 `--help`。Windows 图标通过 `go run github.com/akavel/rsrc@v0.10.2` 写入资源。也可将 `LINKFLOW_RSRC` 设为已安装的同版本可执行文件位置。普通 `go build .` 不依赖此图标工具。
+
+## macOS
+
+在装有 Xcode 命令行工具、Swift 编译器和 macOS SDK 的 Mac 上执行以下命令。
+
+```sh
+sh scripts/build-mac.sh
+./build/macos/LinkFlow.app/Contents/MacOS/LinkFlow --self-test
+```
+
+Swift 外壳使用原生窗口、菜单栏和 WKWebView。构建脚本同时生成 arm64 与 x86_64，再用 `lipo` 合并核心及外壳，检查应用包并创建本地签名。`build/macos/LinkFlow-macOS-universal.zip` 是分发文件。自检使用隔离配置，不加入用户已有的设备组。
+
+## Android
+
+使用 JDK 21、Android SDK Platform 36、Build Tools 36.0.0、NDK r29（`29.0.14206865`）及 Go。将 `JAVA_HOME` 和 `ANDROID_HOME` 指向安装目录。NDK 如位于非默认路径，请设置 `ANDROID_NDK_HOME`。脚本直接调用 SDK 工具，不依赖 Android Studio 或 Gradle。
+
+```sh
+python scripts/build-android.py --debug
+```
+
+首次运行会从 Maven Central 获取 ZXing core 3.5.4，校验 SHA-256 后再编译。输出的 `build/android/LinkFlow-debug.apk` 由本地调试密钥签名。调试包与正式包签名不同，不能覆盖安装。卸载前请先导出已下载的文件。
+
+发布者需要在仓库外单独保管[Android 签名密钥](https://developer.android.com/studio/publish/app-signing)，设置 `LINKFLOW_KEYSTORE`、`LINKFLOW_ALIAS` 和 `LINKFLOW_KEY_PASSWORD`，然后运行 `python scripts/build-android.py`。脚本生成 arm64-v8a 和 x86_64 两套原生库，打包为一个 APK，执行签名验证与 16 KiB 对齐检查。不要把密钥、环境变量值或本机 SDK 路径提交到仓库。
+
+## 完整分发
+
+将 macOS 通用压缩包和 Android 正式 APK 放在各自的默认输出目录。执行 `python scripts/package.py --complete` 生成八个分发文件和 `SHA256SUMS.txt`。发布前从新目录解压验证，核对文件名、架构、版本、SHA-256 与签名。只分发校验表列出的文件及校验表本身。
+
+## 3.1.0 验证范围
+
+| 环境 | 已验证内容 | 保留限制 |
+| --- | --- | --- |
+| Windows x64 | 桌面控制台、独立组、账号登录、二维码数据、手动换址、设备选择、下载、文件校验、兼容控制和扩展本机通信 | Windows ARM64 已交叉编译，尚未在对应硬件上运行 |
+| macOS Apple 芯片 | Go 竞态检查、双架构构建、签名结构、WKWebView 启动、自检与跨设备共享 | Intel 已编译，未在 Intel 硬件上运行。应用未公证 |
+| Android 15 x86_64 专用模拟器 | 登录、重启重连、记住代理端口、切换接收设备、双出口文件接收和系统文件导出 | arm64 已构建，未用实体手机验证相机对焦、后台保活及厂商节电策略 |
+| OpenWrt 24.10.8 隔离虚拟机 | x86-64 和 MIPS 小端启动，真实 nftables 应用、共享出口排除、更新、租约失效和规则清理 | 不代表所有型号、剩余内存或现有防火墙组合。Linux ARM64 已交叉编译 |
+| 消息开关 | 本机 TLS 消息服务器下的指令解析、状态确认和回退 | 没有绑定真实小米或巴法云账号 |
+
+本地回归另覆盖并发转发、凭据更新、旧设备撤销、重新入组、心跳、半关闭、慢启动与恢复失败。公网速度取决于下载源和各出口，测试结果不能作为固定速率承诺。

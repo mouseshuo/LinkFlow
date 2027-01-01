@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "name": "汇流 · LinkFlow",
+  "description": "右键下载公开文件。也可为指定 HTTPS 域名开启大文件多路下载。",
+  "version": "1.0.0",
+  "minimum_chrome_version": "120",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAs4xSHyMfTlLCKKHROGykmDs65ZHbH7iOwoHTn6uwMtaYUXMfcoRJF1UsA+3EVM8VZjMw6EuO3pukv9/o1PXvsdVlWZ/tdVPtRg5OFkRhhlWRBJ1666evKEMn7rDHkGG+v0jWvakLN+kZmHOvNg/+2a+FVTtFyAfPGvlQYrasHY+5Uf6Vg8Z/EvS73p0Y9/ALuvK8K5xpQiM8lDYBV/RoVTqEqpdEd+uxuIusXoRT5BoKuA0w7uEOwCber0HWuSq1SqQvJeaivfFw+tALYh81+CHXmR7JKOSZ45lbEqJx9x8ZroDHjt/q6+Mbr1Ru9rWHOhvpCj5cMZd6KvT4bnDZfwIDAQAB",
+  "incognito": "not_allowed",
+  "permissions": ["contextMenus", "nativeMessaging", "storage", "alarms"],
+  "optional_permissions": ["downloads"],
+  "icons": { "16": "icon16.png", "32": "icon32.png", "48": "icon48.png", "128": "icon128.png" },
+  "action": {
+    "default_title": "汇流多路下载",
+    "default_popup": "popup.html"
+  },
+  "background": { "service_worker": "background.js", "type": "module" }
+}

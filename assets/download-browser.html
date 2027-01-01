@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /><meta
+    name="referrer"
+    content="no-referrer"
+  /><meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'"
+  /><title>汇流下载浏览器</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background:
+        radial-gradient(ellipse at 17% -8%, #ded9ff99, transparent 55%),
+        radial-gradient(ellipse at 100% 87%, #ddf4ffce, transparent 66%), #f6f8ff;
+      color: #152242;
+      font:
+        15px/1.65 "Segoe UI",
+        "Microsoft YaHei UI",
+        sans-serif;
+      display: grid;
+      min-height: 100vh;
+      place-items: center;
+      padding: 30px;
+    }
+    main {
+      max-width: 760px;
+      width: 100%;
+    }
+    header,
+    b,
+    samp,
+    form,
+    .help {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    header {
+      font-size: 21px;
+      font-weight: 650;
+    }
+    header span {
+      font-weight: 550;
+      color: #677799;
+      font-size: 14px;
+    }
+    svg {
+      width: 43px;
+      height: 43px;
+    }
+    section {
+      padding: 44px;
+      margin: 26px 0;
+      background: #ffffffed;
+      box-shadow: 0 20px 64px #283cab0e;
+      border-radius: 24px;
+      border: 1px solid #e2e8ff;
+    }
+    h1 {
+      font-size: 28px;
+      line-height: 1.3;
+      margin: 0 0 12px;
+    }
+    p,
+    small,
+    footer {
+      color: #5f7091;
+    }
+    p {
+      margin: 4px 0;
+    }
+    form {
+      padding: 6px;
+      border: 1px solid #bdc8ec;
+      border-radius: 14px;
+      margin-top: 28px;
+      background: #f8f9ff;
+      box-shadow: 0 4px 14px #3e48cf06;
+    }
+    form:focus-within {
+      border-color: #8592f8;
+      box-shadow: 0 0 0 4px #5768ff11;
+    }
+    input,
+    button {
+      font: inherit;
+    }
+    input {
+      min-width: 0;
+      flex: 1;
+      border: 0;
+      background: none;
+      color: inherit;
+      outline: 0;
+      padding: 8px 13px;
+    }
+    button {
+      border: none;
+      cursor: pointer;
+      border-radius: 10px;
+      padding: 12px 22px;
+      background: linear-gradient(115deg, #8857fc, #4269fb 64%, #1d95f1);
+      color: white;
+      font-weight: 600;
+    }
+    b {
+      font-size: 14px;
+      margin-bottom: 7px;
+    }
+    .help {
+      align-items: start;
+      gap: 30px;
+      margin-top: 32px;
+      border-top: 1px solid #edf0f8;
+      padding-top: 24px;
+    }
+    .help > div {
+      flex: 1;
+    }
+    small,
+    footer {
+      font-size: 13px;
+      display: block;
+    }
+    footer {
+      text-align: center;
+    }
+    #error {
+      color: #bd3d53;
+      margin-top: 12px;
+    }
+    i {
+      padding: 1px 8px;
+      background: #e9edff;
+      color: #3654cd;
+      border-radius: 8px;
+      font-size: 12px;
+      font-style: normal;
+    }
+    kbd {
+      color: #50618a;
+      font: inherit;
+      font-weight: 600;
+    }
+    #error:empty {
+      display: none;
+    }
+    @media (max-width: 570px) {
+      body {
+        padding: 14px;
+      }
+      section {
+        padding: 23px;
+      }
+      .help {
+        flex-direction: column;
+      }
+      input,
+      button {
+        font-size: 13px;
+      }
+      button {
+        padding: 10px;
+      }
+    }
+    @media (prefers-color-scheme: dark) {
+      body {
+        background: #111728;
+        color: #e2e8ff;
+      }
+      section,
+      form {
+        background: #1a2336;
+        border-color: #334365;
+      }
+      p,
+      small,
+      footer,
+      kbd {
+        color: #a8badc;
+      }
+      .help {
+        border-color: #334365;
+      }
+    }
+  </style>
+  <main>
+    <header>
+      <svg viewBox="0 0 128 128">
+        <defs>
+          <linearGradient id="bg" x2="1" y2=".7">
+            <stop stop-color="#8752fa" />
+            <stop offset="1" stop-color="#147dfc" />
+          </linearGradient>
+        </defs>
+        <rect width="128" height="128" rx="33" fill="url(#bg)" />
+        <path fill="white" d="M22 77 45 43Q50 36 59 36H96L85 52H62Q59 52 57 55L43 77Z" />
+        <path fill="#aff9ff" d="m106 51-23 34q-5 7-14 7H32l11-16h23q3 0 5-3l14-22Z" /></svg
+      >LinkFlow <span>汇流下载浏览器</span>
+    </header>
+    <section>
+      <h1>在这个窗口里正常下载</h1>
+      <p>按 <kbd>Ctrl + L</kbd> 打开网站，像平时一样点下载。已有文件链接也可以直接粘贴。</p>
+      <form>
+        <input
+          id="link"
+          type="url"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="https://…"
+          required
+          aria-label="公开文件链接"
+        /><button>打开链接</button>
+      </form>
+      <small id="error"></small>
+      <div class="help">
+        <div>
+          <b><i>01</i> 先开启多路极速</b
+          ><small>在汇流主机上选择本机。支持分段的大文件可由 Chrome 发起多条连接，按可用出口分配。</small>
+        </div>
+        <div>
+          <b><i>02</i> 仍只有一路？</b
+          ><small>部分下载源会压缩响应或拒绝分段。公开直链也可以在汇流总览点「多路下载」尝试。</small>
+        </div>
+      </div>
+    </section>
+    <footer>此窗口使用独立的下载配置，不读取常用浏览器里的登录状态。按 Ctrl + J 查看下载。</footer>
+  </main>
+  <script>
+    if (location.hash === "#edge") {
+      document.title = "汇流 · Edge 右键下载";
+      document.querySelector("header span").textContent = "Edge 右键下载";
+      document.querySelector("h1").textContent = "右键文件链接，选「用汇流多路下载」";
+      document.querySelector("p").textContent =
+        "先从汇流选择本机并开启多路极速，再打开下载网页。请在网页上的公开直链上点击右键。";
+      const titles = document.querySelectorAll(".help b");
+      const notes = document.querySelectorAll(".help small");
+      titles[0].lastChild.textContent = " 自动加速大文件";
+      titles[1].lastChild.textContent = " 找不到右键菜单？";
+      notes[0].textContent =
+        "点击工具栏的汇流图标，按需开启并添加准确域名。仅符合条件、超过 8 MiB 的 HTTPS 直链会尝试接管。";
+      notes[1].textContent =
+        "检查扩展是否已启用。需要登录或会跳转的链接，请用原浏览器下载。也可以在汇流「多路下载」粘贴公开直链。";
+      document.querySelector("input").placeholder = "输入下载页面的网址";
+      document.querySelector("button").textContent = "打开网页";
+      document.querySelector("footer").textContent =
+        "这是独立的 Edge 窗口。右键下载的文件保存在用户文件夹的 Downloads / LinkFlow 中。";
+    }
+    document.querySelector("form").onsubmit = (e) => {
+      e.preventDefault();
+      try {
+        let u = new URL(document.querySelector("#link").value);
+        if (!["http:", "https:"].includes(u.protocol) || u.username || u.password) throw new Error();
+        location.assign(u.href);
+      } catch {
+        document.querySelector("#error").textContent = "请输入正常的 HTTP 或 HTTPS 地址。";
+      }
+    };
+  </script>
+</html>
