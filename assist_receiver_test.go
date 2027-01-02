@@ -3,8 +3,13 @@ package main
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -57,6 +62,58 @@ func TestAssistReceiverOwnTurnMatchesEnabledProviders(t *testing.T) {
 	s.Assist = nil
 	if valid, _ := a.receiverTurnLocked(); valid {
 		t.Fatal("old server must keep legacy behavior")
+	}
+}
+
+func TestAssistMappedMemberKeepsSystemDownload(t *testing.T) {
+	for _, mode := range []string{"manual", "auto"} {
+		t.Run(mode, func(t *testing.T) {
+			host := assistTestHost(t)
+			client := assistTestHost(t)
+			id := client.cfg.Local.ID
+			_, session := assistTestPeer(t, host, id, true, true, false)
+			client.cfg.Parent = &registration{ID: host.cfg.Local.ID}
+			client.parent = &peer{session: session}
+			client.parentSeen = time.Now()
+			client.applied = false
+			client.parentStatus = snapshot{Unified: true, Online: true, Mode: "pool", Target: id, HostID: host.cfg.Local.ID,
+				Devices: []device{{identity: client.cfg.Local, Active: true, Online: true, Ready: true, SystemDevice: true}},
+				Assist:  &assistView{Mode: mode, Available: true, Hold: true}, Lanes: []laneView{{ID: "system-laptop", Owner: id, Available: true}}}
+			defer func() { client.parent = nil; client.cfg.Parent = nil }()
+			dir := t.TempDir()
+			t.Setenv("HOME", dir)
+			t.Setenv("USERPROFILE", dir)
+			origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "member-file") }))
+			defer origin.Close()
+			client.dial = func(ctx context.Context, addr, source string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, "tcp", origin.Listener.Addr().String())
+			}
+			q := downloadRequest{Name: "member.bin", Workers: 1, URL: "http://payload.invalid/member.bin"}
+			if !canDownload(client.state()) {
+				t.Fatal("mapped member did not confirm its system route")
+			}
+			if err := client.requestDownload(q); err != nil {
+				t.Fatal(err)
+			}
+			waitDownload(t, client.download.done)
+			data, err := os.ReadFile(filepath.Join(dir, "Downloads", "LinkFlow", q.Name))
+			if err != nil || string(data) != "member-file" || host.openFlows.Load() != 0 {
+				t.Fatalf("mapped file: %v", err)
+			}
+			// The same dashboard on a portable endpoint must retain the guard.
+			client.parentStatus.Devices[0].SystemDevice = false
+			client.applied, client.memberWant = true, true
+			q.Name = "refused.bin"
+			if !canDownload(client.state()) {
+				t.Fatal("portable fixture not ready")
+			}
+			if err := client.requestDownload(q); !errors.Is(err, errAssistBusy) {
+				t.Fatalf("bypassed rejected registration: %v", err)
+			}
+			if client.download.view().Running {
+				t.Fatal("rejected job started")
+			}
+		})
 	}
 }
 func TestAssistReceiverOwnPathUsesLocalSocketExactlyOnce(t *testing.T) {

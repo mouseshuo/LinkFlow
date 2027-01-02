@@ -64,16 +64,18 @@ func clientSignals(local, remote netip.AddrPort) webSignals {
 		return incompleteTable
 	}
 	src, dst := local.Addr().Unmap(), remote.Addr().Unmap()
-	if src == dst || src.BitLen() != dst.BitLen() || !src.IsGlobalUnicast() || !dst.IsGlobalUnicast() ||
+	if src == dst || src.BitLen() != dst.BitLen() ||
 		local.Port() == 0 || webPort(local.Port()) || filePort(local.Port()) {
 		return 0
 	}
 	// NFS clients may use a reserved source port. Check the remote service
 	// before applying the high client-port requirement for web connections.
-	if filePort(remote.Port()) && dst.IsPrivate() {
+	if filePort(remote.Port()) && (dst.IsPrivate() || dst.IsLinkLocalUnicast()) &&
+		(src.IsGlobalUnicast() || src.IsLinkLocalUnicast()) {
 		return privateFiles
 	}
-	if !webPort(remote.Port()) || local.Port() < 1024 || dst.IsPrivate() || (dst.Is6() && !globalIPv6.Contains(dst)) {
+	if !src.IsGlobalUnicast() || !dst.IsGlobalUnicast() || !webPort(remote.Port()) ||
+		local.Port() < 1024 || dst.IsPrivate() || (dst.Is6() && !globalIPv6.Contains(dst)) {
 		return 0
 	}
 	for _, reserved := range specialWebNetworks {

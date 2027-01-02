@@ -55,6 +55,8 @@ func TestWebPrivateFileServices(t *testing.T) {
 		for _, pair := range [][2]string{
 			{"10.0.0.5", "192.168.7.3"},
 			{"fd00::1", "fc00::2"},
+			{"169.254.20.10", "169.254.20.11"},
+			{"fe80::1%en0", "fe80::2%en0"},
 			{"::ffff:10.0.0.5", "::ffff:172.16.0.2"},
 		} {
 			local := netip.AddrPortFrom(netip.MustParseAddr(pair[0]), 53210)
@@ -158,6 +160,11 @@ func TestWebProcRows(t *testing.T) {
 }
 
 func TestWebNetstatRows(t *testing.T) {
+	const scoped = "tcp6 0 0 fe80::1%en0.51234 fe80::2%en0.445 ESTABLISHED\n"
+	const web = "tcp4 0 0 10.0.0.1.51002 1.2.3.4.443 ESTABLISHED\n"
+	if signals := webRows(strings.NewReader(web+scoped), netstatWebRow); signals != publicWeb|privateFiles || signals.allowed() {
+		t.Fatal("web keepalive masked a scoped file transfer")
+	}
 	checkMixedWebTables(t, netstatWebRow,
 		[]byte("tcp4 0 0 10.0.0.1.51002 1.2.3.4.443 ESTABLISHED\n"),
 		[]byte("tcp6 0 0 2606:4700::11.51002 2001:4860::1.443 ESTABLISHED\n"),

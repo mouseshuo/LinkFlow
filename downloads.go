@@ -264,7 +264,10 @@ func (a *controller) requestDownload(q downloadRequest) error {
 	}
 	var heldScope context.Context
 	var handedOff bool
-	if s.Profile == "member" && !s.ControlOnly && s.Assist != nil && s.Assist.Hold {
+	// The native service owns mapped devices. Only a receiver under
+	// portable control can reserve a file on that group's active route.
+	mapped := s.Unified && slices.ContainsFunc(s.Devices, func(d device) bool { return d.ID == s.LocalID && d.SystemDevice })
+	if s.Profile == "member" && !s.ControlOnly && !mapped && s.Assist != nil && s.Assist.Hold {
 		a.mu.Lock()
 		p := a.parent
 		heldScope = a.forward.ctx

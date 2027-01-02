@@ -183,6 +183,15 @@ func TestWiFiDemandRequiresQualifyingClients(t *testing.T) {
 	}
 }
 
+func TestUnmeteredGatewayCannotOfferHelpOrWin(t *testing.T) {
+	s := start(member("host", Load{}), member("gateway", Load{Gateway: true, IdleUnknown: true, Down: 120}), member("other", Load{}))
+	s.tick(0)
+	p := s.advance(t, IdleFor)
+	if p.Next != "" || !slices.Equal(p.Unknown, []string{"gateway"}) || !slices.Equal(p.Helpers, []string{"other"}) || p.RouterClients != nil {
+		t.Fatalf("unmetered demand leaked into policy: %+v", p)
+	}
+}
+
 func TestRouterClientsOnlyCountDistinctLiveGateways(t *testing.T) {
 	one := member("router-a", Load{Gateway: true, Clients: 3})
 	two := member("router-b", Load{Gateway: true, Clients: 2})
