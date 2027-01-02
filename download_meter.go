@@ -83,6 +83,9 @@ func (t *transferTotals) snapshot() []contribution {
 			continue
 		}
 		label := t.names[key]
+		if key == "system" && label == "" {
+			label = "主机多路出口"
+		}
 		if label == "" {
 			label = "其他出口"
 		}

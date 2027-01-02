@@ -671,6 +671,12 @@ func (a *controller) stream(p *peer, s *yamux.Stream, fromHub bool, budget chan 
 			a.pending = ""
 			a.note = ""
 			a.eventLocked("设备", "已切换到 "+p.id.Name)
+			if a.unifiedHost() {
+				select {
+				case a.desktop.pool.wake <- struct{}{}:
+				default:
+				}
+			}
 			a.notify()
 		}
 		if (a.pending == p.id.ID || a.target == p.id.ID) && !p.ready {
@@ -695,6 +701,17 @@ func (a *controller) stream(p *peer, s *yamux.Stream, fromHub bool, budget chan 
 		snap.Bridge = bridgeView{}
 		snap.LocalHost = false
 		snap.Linked = nil
+		if snap.Unified {
+			// Keep system logs and configuration on their originating desktop.
+			snap.Events = append([]event(nil), a.log...)
+			snap.Issue = ""
+			snap.Note = ""
+			for i := range snap.Devices {
+				if snap.Devices[i].SystemDevice {
+					snap.Devices[i].Status = ""
+				}
+			}
+		}
 		if !p.manage {
 			snap.Events = nil
 			snap.Domains = nil

@@ -28,7 +28,7 @@ Each device completes its own campus or ISP authentication independently. Test e
 
 - **Members** offer bandwidth only after you manually enable **偏好设置 → 共享本机出口** (off by default).
 - **Hosts with multiple uplinks** can select up to four independent adapters under **偏好设置 → 主机出口 → 选择网卡**. Leave all unchecked for the system default route.
-- **Switch targets** from the host or an authorized member via **网络总览 → 切换设备**, pick an online device and select **确认切换**. Only one device is accelerated at a time. On desktops locally configured with optional paired system acceleration, **设备组** can also toggle between **系统加速** and **扫码组网** in the same window without interrupting active connections.
+- **Switch targets** from the host or an authorized member via **网络总览 → 切换设备**, pick an online device and select **确认切换**. Only one device is accelerated at a time. On a host with the optional unified scheduling adapter, use **添加设备** to add a new member to the same group. Sharing remains optional.
 
 ## 4. Download on the selected device
 

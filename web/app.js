@@ -79,14 +79,15 @@ const chosen = () =>
   devices().find((d) => d.ID === S.Pending) || devices().find((d) => d.ID === S.Target) || host() || local();
 const classic = () => S.ControlOnly || S.Profile === "classic",
   member = () => S.Profile === "member";
+const systemLocal = () => S.Unified && local()?.SystemDevice;
 const can = () => S.Manage && S.Online && failures < 3 && !S.Busy && !S.Pending;
 const role = () => (classic() ? S.LocalID === S.HostID ? "系统主机" : "控制端" : member() ? (S.Manage ? "控制端" : "接入端") : "主机");
 const modeName = (m = S.Mode) =>
   ({
     off: "原网络",
     pool: "多路加速",
-    local: classic() ? "本地双路" : "本地线路",
-    rules: classic() ? "应用分流" : "域名分流",
+    local: classic() || S.Unified ? "本地双路" : "本地线路",
+    rules: classic() || S.Unified ? "应用分流" : "域名分流",
   })[m] || "等待主机";
 const backendName = (k) =>
   ({ manual: "本机代理", clash: "Clash Verge", router: "Linux 网关", classic: "系统加速" })[k] || "未设置";
@@ -115,7 +116,8 @@ function deviceStatus(d, route = routeState()) {
   if (d.ID === S.Pending || (d.ID === S.Target && !route.off)) return route.label;
   if (d.ID === S.LocalID && !route.active && (!S.Online || S.Issue || failures >= 3)) return route.label;
   if (d.Status) return d.Status;
-  if (classic() && !d.Ready && d.Share) return "仅提供出口";
+  if (S.Unified && d.Online && !d.SystemDevice && !d.Share) return "在线 · 未共享";
+  if ((classic() || d.SystemDevice) && !d.Ready && d.Share) return "仅提供出口";
   if (!d.Ready) return "未就绪";
   if (d.Share && route.active && S.Mode === "pool" && available().some((l) => l.Owner === d.ID)) return "提供出口";
   return d.ID === S.HostID ? "主机在线" : "在线";
@@ -268,7 +270,7 @@ function collect(s) {
   latest = {
     t,
     rx: s.ControlOnly ? s.DownMbps : rate(s.Rx, old?.Rx),
-    tx: s.ControlOnly ? s.UpMbps : rate(s.Tx, old?.Tx),
+    tx: s.ControlOnly || s.Unified ? s.UpMbps : rate(s.Tx, old?.Tx),
     byLane,
   };
   samples.push(latest);
@@ -286,7 +288,7 @@ async function refresh(force = false) {
     let s = await call("state");
     if (requested !== view) return;
     if (view === "auto") {
-      if (s.HasSystem && !s.Enabled && s.Mode === "off" && !s.Download?.Running) s = await call("state", null, key, "system");
+      if (!s.Unified && s.Profile !== "member" && s.HasSystem && !s.Enabled && s.Mode === "off" && !s.Download?.Running) s = await call("state", null, key, "system");
       view = s.SystemView ? "system" : "group";
     }
     collect(s);
@@ -366,7 +368,7 @@ function render() {
   );
   $("footer [data-page=settings]").classList.toggle("selected", page === "settings");
   $("#title").textContent = pages[page][1];
-  setHTML($("#link-group"), icon("hub", 16) + "<span>" + esc(S.SystemView ? "设备组 · 系统加速" : "设备组") + "</span>");
+  setHTML($("#link-group"), icon("hub", 16) + "<span>" + esc(S.Unified && S.LocalHost ? "添加设备" : S.SystemView ? "设备组 · 系统加速" : "设备组") + "</span>");
   const route = routeState();
   setHTML($("#health"), badge(route.label, route.active ? "" : route.warn ? "warn" : "neutral"));
   $("[data-act=check]").disabled = !can();
@@ -384,7 +386,7 @@ function render() {
     S.Note ||
     (!classic() && S.Mode === "pool" && count === 1
       ? "仅 1 条可用出口，无法叠加带宽。"
-      : `可用出口 ${count} / ${lanes().length}。${S.Backend === "manual" && S.Target === S.LocalID ? "使用本机代理的应用可接入。" : "新连接按当前模式分配。"}`);
+      : `可用出口 ${count} / ${lanes().length}。${!systemLocal() && S.Backend === "manual" && S.Target === S.LocalID ? "使用本机代理的应用可接入。" : "新连接按当前模式分配。"}`);
   setHTML(
     $("#status"),
     `<span class="safe ${warning ? "warning" : ""}">${icon(warning ? "info" : "shield", 15)}</span><span title="${esc(note)}">${esc(note)}</span><span class="spacer"></span>${icon("time", 14)}<time>${elapsed(S.Started)}</time>`,

@@ -79,6 +79,19 @@ function mobileOption() {
     option("mobile-invite", "globe", "Wi-Fi / 5G 跨网码", "手机只需 LinkFlow，换网后自动重连。") : "";
 }
 function welcome() {
+  if (S.Unified) {
+    if (!S.LocalHost) return dialog("我的设备组",
+      hint("主机 " + host()?.Name + " · " + devices().length + " 台设备。请在主机上生成二维码添加新成员。") +
+      (can() ? option("pick", "computer", "切换加速设备", "选择使用组内线路的设备。") : "") +
+      (systemLocal() ? "" : option("share", "hub", "共享本机出口", S.Share ? "已开启，点击停止共享。" : "已关闭，点击允许其他设备使用本机网络。")) +
+      option("leave", "power", "退出设备组", "清除本机配对，退出后需要重新扫码。"));
+    const pause = S.MobilePaused ? option("mobile-on", "globe", "恢复跨网连接", "恢复已配对设备的连接。") :
+      S.MobileOpen || S.MobilePaired ? option("mobile-off", "globe", "暂停跨网连接", "保留配对记录。") : "";
+    return dialog("添加设备", mobileOption() +
+      option("invite", "grid", "同一 Wi-Fi 或专网", "生成一次性配对码。") +
+      '<details><summary>管理设备和连接</summary>' + pairedRows() + pause +
+      option("rebind-host", "link", "更换主机地址", S.Listen || S.SavedListen) + '</details>');
+  }
   const paired = S.Listen || S.SavedListen;
   const back = S.HasSystem ? option("switch-view", "switch",
     S.SystemView ? "扫码组网" : "返回系统加速",
@@ -149,7 +162,7 @@ function inviteForm() {
   }
   dialog(
     "连接新设备",
-    mobileOption() +
+    (S.Unified ? "" : mobileOption()) +
     hint("为自己的设备生成一次性连接码，10 分钟内有效。请勿转发给其他组。") +
       checkBox("manage-invite", "允许切换加速对象", "受信任的设备可以选择组内目标、调整模式和调度。", true) +
       addressPicker(),
@@ -190,7 +203,7 @@ async function newLink(address = S.Listen, manage = true, mobile = false) {
   countdown();
 }
 function accessInfo() {
-  const info = classic()
+  const info = classic() || systemLocal()
     ? ["连接现有主机", "由已配对主机负责网络调度。关闭窗口不影响主机当前的加速状态。"]
     : [
         "让下载应用使用汇流",
@@ -199,7 +212,7 @@ function accessInfo() {
   dialog(
     info[0],
     hint(info[1]) +
-      (classic()
+      (classic() || systemLocal()
         ? ""
         : `<div class="codeBox"><code>${esc(S.Proxy)}</code>${btn("copyproxy", "复制", "copy")}</div>` +
           hint(
@@ -208,7 +221,7 @@ function accessInfo() {
       (S.Backend === "clash"
         ? hint("已选用 Clash Verge 接入。请保持规则模式，下载应用和匹配的直连规则会临时使用汇流。")
         : ""),
-    (!classic() ? btn("backend", "选择接入方式", "", "secondary") : "") + btn("close", "知道了", "", "primary"),
+    (!classic() && !systemLocal() ? btn("backend", "选择接入方式", "", "secondary") : "") + btn("close", "知道了", "", "primary"),
   );
 }
 function selectTarget(id) {
@@ -218,7 +231,7 @@ function selectTarget(id) {
     return;
   }
   const summary =
-    S.SystemView && d.Platform!=="OpenWrt" ? "主机确认接入后，新的下载连接将使用可用出口。已有连接不会迁移。" : d.Platform === "OpenWrt"
+    (S.SystemView || d.SystemDevice) && d.Platform!=="OpenWrt" ? "主机确认接入后，新的下载连接将使用可用出口。已有连接不会迁移。" : d.Platform === "OpenWrt"
       ? "若网关已配置，连接到该网桥的终端将使用可用出口。"
       : "这台设备的新连接将按组内可用出口分配。手动接入时，下载应用需先使用本机代理。";
   confirmAction("切换到 " + d.Name + "？", summary, "确认切换", () =>

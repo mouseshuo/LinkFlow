@@ -26,6 +26,7 @@ type meter struct {
 	Active  atomic.Int64
 }
 type device struct {
+	SystemDevice bool `json:",omitempty"`
 	identity
 	Online, Share, Controllable, Active, Ready bool
 	RTT                                        int64
@@ -40,6 +41,7 @@ type laneView struct {
 	Weight                  float64
 }
 type snapshot struct {
+	Unified                                                                                                                bool `json:",omitempty"`
 	MobileSupported, MobileOpen, MobilePaired, MobilePaused                                                                bool
 	LANListen                                                                                                              string
 	HasSystem, SystemView                                                                                                  bool
@@ -178,6 +180,9 @@ func (a *controller) run() error {
 		}
 	}
 	a.eventLocked("启动", "控制台已启动，保留原网络。")
+	if a.unifiedHost() {
+		a.desktop.startPool()
+	}
 	go a.inputWorker()
 	go a.watch()
 	return nil
@@ -284,7 +289,24 @@ func (a *controller) snapshotLocked() snapshot {
 			s.Mode = "off"
 			s.Target = ""
 			s.Pending = ""
-			s.Devices = []device{{identity: c.Local, Online: true, Ready: a.issue == "", Share: c.Share}, {identity: identity{ID: c.Parent.ID, Name: c.Parent.Host, Platform: ""}, Status: "等待主机"}}
+			if s.Unified && len(s.Devices) > 0 {
+				// Keep the last authenticated roster visible during a transient outage,
+				// without displaying stale capabilities or an active target.
+				s.Devices = append([]device(nil), s.Devices...)
+				for i := range s.Devices {
+					v := &s.Devices[i]
+					v.Active, v.Ready, v.Share = false, false, false
+					v.Online = v.ID == c.Local.ID
+					v.Status = "等待主机"
+					if v.Online {
+						v.Share = c.Share
+						v.Status = ""
+					}
+				}
+				s.Busy = false
+			} else {
+				s.Devices = []device{{identity: c.Local, Online: true, Ready: a.issue == "", Share: c.Share}, {identity: identity{ID: c.Parent.ID, Name: c.Parent.Host, Platform: ""}, Status: "等待主机"}}
+			}
 			s.Lanes = []laneView{}
 			s.Events = append([]event{}, a.log...)
 			s.Note = "正在重新连接主机，目前使用本机原网络。"
@@ -348,6 +370,17 @@ func (a *controller) snapshotLocked() snapshot {
 		s.Issue = a.issue
 	}
 	s.Bridge = a.bridge
+	if a.unifiedHost() {
+		s = a.desktop.combine(s, a.desktop.engine.state())
+	}
+	if s.Unified && s.Online {
+		for _, v := range s.Devices {
+			if v.ID == s.LocalID && v.SystemDevice {
+				s.Enabled = v.Active && s.Pending == "" && s.Target == s.LocalID && s.Mode != "off"
+				break
+			}
+		}
+	}
 	if s.Adaptive {
 		s.Policy = "自适应"
 	} else {
@@ -405,12 +438,18 @@ func (a *controller) ctrl(cmd command) (string, error) {
 	case "invite":
 		return a.invite(cmd)
 	case "join":
+		if a.unifiedHost() {
+			return "", errors.New("本机已是统一设备组主机")
+		}
 		return "", a.join(cmd)
 	case "leave":
 		return "", a.leave()
 	case "forget":
 		return "", a.forget(cmd.ID)
 	case "stop-sharing":
+		if a.unifiedHost() {
+			return "", errors.New("请在设备组中撤销邀请或移除成员")
+		}
 		return "", a.stopHost()
 	case "name", "share", "backend", "interfaces", "router":
 		return "", a.settings(cmd)
@@ -440,6 +479,12 @@ func (a *controller) ctrl(cmd command) (string, error) {
 	}
 }
 func (a *controller) controlHost(cmd command, actor string) error {
+	if a.unifiedHost() {
+		return a.desktop.control(cmd, actor)
+	}
+	return a.groupControl(cmd, actor)
+}
+func (a *controller) groupControl(cmd command, actor string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.cfg.Parent != nil {
@@ -552,6 +597,9 @@ func (a *controller) settings(cmd command) error {
 		c.Share = cmd.Share
 		note = map[bool]string{true: "已允许向配对组提供本机出口", false: "已停止分配本机出口"}[c.Share]
 	case "interfaces":
+		if a.unifiedHost() {
+			return errors.New("网卡由系统调度服务管理")
+		}
 		if c.Parent != nil {
 			return errors.New("请在主机上设置额外网卡")
 		}
@@ -568,6 +616,9 @@ func (a *controller) settings(cmd command) error {
 		c.Extra = append([]string{}, cmd.Extra...)
 		note = "已更新主机出口"
 	case "backend":
+		if a.unifiedHost() {
+			return errors.New("接入方式由系统调度服务管理")
+		}
 		if a.applied || a.pending != "" || a.changing || a.restorePending {
 			return errors.New("请先恢复原网络，再更改接入方式")
 		}

@@ -14,12 +14,15 @@ import (
 // Optional, machine-local binding. Its credentials and control surface are
 // never part of the QR group's peer snapshots or available to its members.
 type desktopSystem struct {
+	pool   *groupPool
 	engine *controller
 	group  *controller
 	unlock func()
 }
 
 type desktopBinding struct {
+	GroupHost                                   string
+	GroupMembers                                map[string]string
 	Address, Host, Local, Name, Pairing, Switch string
 	Names                                       map[string]string
 }
@@ -60,7 +63,7 @@ func openDesktop(group *controller) (*desktopSystem, error) {
 		return nil, err
 	}
 	a := newController(dir, cfg)
-	d := &desktopSystem{a, group, unlock}
+	d := &desktopSystem{engine: a, group: group, unlock: unlock}
 	a.legacy = client
 	if err = a.bindClassic(); err == nil {
 		go a.watchClassic()
@@ -70,9 +73,19 @@ func openDesktop(group *controller) (*desktopSystem, error) {
 		d.close()
 		return nil, err
 	}
+	if err = d.enableGroup(opts); err != nil {
+		d.close()
+		return nil, err
+	}
 	return d, nil
 }
-func (d *desktopSystem) close() { d.engine.close(); d.unlock() }
+func (d *desktopSystem) close() {
+	if d.pool != nil {
+		d.pool.listener.Close()
+	}
+	d.engine.close()
+	d.unlock()
+}
 
 func systemReady(s snapshot, enabled bool) bool {
 	if !enabled || !s.Online || s.Pending != "" || s.Busy || s.Mode != "pool" || s.Target != s.LocalID {

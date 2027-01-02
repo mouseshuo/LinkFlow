@@ -35,11 +35,11 @@ function hero(d, detail = false) {
 }
 function modes() {
   const selected = routeState().active ? S.Mode : "";
-  const localText = classic() ? "主机双网卡" : S.Extra?.length ? `${S.Extra.length} 个指定出口` : "仅使用主机出口";
+  const localText = classic() || S.Unified ? "主机双网卡" : S.Extra?.length ? `${S.Extra.length} 个指定出口` : "仅使用主机出口";
   const values = [
     ["pool", "flash", classic() ? "多线路并发" : "按连接分配出口"],
     ["local", "switch", localText],
-    ["rules", "rules", classic() ? "按程序名单分配" : "按域名名单分配"],
+    ["rules", "rules", classic() || S.Unified ? "按程序名单分配" : "按域名名单分配"],
   ];
   return `<div class="modes">${values
     .map(
@@ -135,7 +135,7 @@ function telemetry() {
    .join("")}</div>
  <div id="plot" aria-label="接收与发送速率曲线"><svg aria-hidden="true"></svg>
  <div class="cursor" hidden><div></div><i class="rx-mark"></i><i class="tx-mark"></i></div></div>
- <div class="cardfoot"><span>本次接收　${size(S.Rx)}</span><span class="spacer"></span>${btn("access", classic() ? "系统加速" : backendName(S.Backend), "link", "linkbtn")}</div>`;
+ <div class="cardfoot"><span>本次接收　${size(S.Rx)}</span><span class="spacer"></span>${btn("access", classic() || systemLocal() ? "系统加速" : backendName(S.Backend), "link", "linkbtn")}</div>`;
 }
 function exits() {
   const total = lanes().reduce((n, l) => n + (latest.byLane[l.ID] || 0), 0);
@@ -214,10 +214,10 @@ function renderDevice() {
   ];
   const items = [
     ["系统", d.Platform || "未知"],
-    ["角色", root ? "主机" : mine ? "本机" : classic() && !d.Ready && d.Share ? "仅提供出口" : "接入端"],
+    ["角色", root ? "主机" : mine ? "本机" : (classic() || d.SystemDevice) && !d.Ready && d.Share ? "仅提供出口" : "接入端"],
     ["当前状态", deviceStatus(d)],
     ["提供出口", d.Share ? "是" : "否"],
-    ["往返时间", d.Online && !root && !classic() ? (d.RTT || "< 1") + " ms" : "—"],
+    ["往返时间", d.Online && !root && !classic() && !d.SystemDevice ? (d.RTT || "< 1") + " ms" : "—"],
     ["已有出口", own.length + " 条"],
   ];
   let data = `<div class="facts">${items.map(([k, v]) => `<div><span>${k}</span><b>${esc(v)}</b></div>`).join("")}</div>`;
@@ -226,7 +226,7 @@ function renderDevice() {
     data =
       cardRow("设备标识", d.ID, btn("copyid", "复制", "copy", "secondary", d.ID)) +
       (mine ? cardRow("接入方式", backendName(S.Backend), btn("access", "设置", "settings")) : "") +
-      (!mine && !root && !member() && !classic()
+      (!mine && !root && !member() && !classic() && !d.SystemDevice
         ? cardRow(
             "撤销配对",
             "移除后需用新的二维码重新配对。",
@@ -239,12 +239,12 @@ function renderDevice() {
   return `${hero(d, true)}<div class="tabs">${tabs.map(([k, t]) => btn("tab", t, "", activeTab === k ? "active" : "", k)).join("")}</div><section class="card flat">${data}</section>`;
 }
 function settings() {
-  const home = !classic() && !member();
+  const home = !classic() && !member() && !S.Unified;
   const mode = backendName(S.Backend);
   const port = S.Proxy ? S.Proxy + " · HTTP / SOCKS5" : "服务未启动";
   const themeText = { auto: "跟随系统", light: "浅色", dark: "深色" }[theme];
   const right = `<div class="buttons">${routerLink()}${btn("router", S.RouterURL ? "更改" : "添加地址", S.RouterURL ? "edit" : "plus")}</div>`;
-  let connection = classic()
+  let connection = classic() || systemLocal()
     ? cardRow("系统加速", "由配对主机管理系统线路。", btn("access", "使用说明", "info"), "hub")
     : cardRow(
         mode,
@@ -272,7 +272,7 @@ function settings() {
         `<div class="buttons">${S.Listen && devices().length === 1 ? btn("closehub", "关闭监听") : ""}${btn("pair", "添加设备", "plus")}</div>`,
         "computer",
       );
-  if (member())
+  if (member() && !systemLocal())
     connection +=
       cardRow(
         "共享本机出口",
@@ -283,7 +283,7 @@ function settings() {
       cardRow("退出设备组", "会通知主机移除此设备。离线退组后，可在主机手动移除。", btn("leave", "退出设备组", "", "danger"), "power");
   const b = S.Bridge || {};
   return `<section class="card options"><h3>设备组</h3>
- ${cardRow(S.SystemView ? "系统加速" : member() ? "已加入设备组" : "主机与配对", S.SystemView ? "管理已配对的系统线路。扫码设备组单独调度，切换视图不会改变当前线路。" : "在主机生成二维码，其他设备扫码或粘贴连接码加入。", btn("group", "管理设备组", "hub"), "hub")}</section>
+ ${S.Unified ? cardRow("我的设备", devices().length + " 台设备 · " + available().length + " 条可用出口", btn("group", S.LocalHost ? "添加设备" : "管理设备组", "hub"), "hub") : cardRow(S.SystemView ? "系统加速" : member() ? "已加入设备组" : "主机与配对", S.SystemView ? "查看和管理已配对的系统线路。" : "在主机生成二维码，其他设备扫码或粘贴连接码加入。", btn("group", "管理设备组", "hub"), "hub")}</section>
  <section class="card options"><h3>本机与连接</h3>
  ${cardRow(S.Name, role(), btn("rename", "重命名", "edit"), "computer")}${connection}</section>
  <section class="card options"><h3>路由与联动</h3>
@@ -347,10 +347,10 @@ function renderPage() {
   <p class="hint">可用表示已具备分配条件。实际速度受目标服务器、接入方式和各条线路的共享带宽影响。</p></section>`;
   }
   if (page === "rules") {
-    const old = classic();
+    const old = classic() || S.Unified;
     html = `<section class="card options"><h3>${modeName("rules")}</h3>
-  ${cardRow(old ? "沿用主机的下载程序名单" : "使用域名及其子域名匹配", old ? S.SystemView ? "下载程序使用指定线路，其余程序沿用主机规则。" : "请在主机上编辑名单。" : "主机代理将匹配的连接分给可用出口，其他连接走默认网络。", btn("mode", S.Mode === "rules" ? "恢复原网络" : "启用分流", "rules", "primary", S.Mode === "rules" ? "off" : "rules", can() ? "" : "disabled"), "rules")}</section>`;
-    if (S.SystemView) {
+  ${cardRow(old ? "沿用主机的下载程序名单" : "使用域名及其子域名匹配", old ? S.SystemView || systemLocal() ? "下载程序使用指定线路，其余程序沿用主机规则。" : "请在主机上编辑名单。" : "主机代理将匹配的连接分给可用出口，其他连接走默认网络。", btn("mode", S.Mode === "rules" ? "恢复原网络" : "启用分流", "rules", "primary", S.Mode === "rules" ? "off" : "rules", can() ? "" : "disabled"), "rules")}</section>`;
+    if (S.SystemView || systemLocal()) {
       html += `<section class="card"><div class="cardtitle"><h3>自定义下载程序</h3><span class="spacer"></span>${btn("apps","编辑名单","edit")}</div>
         <div class="domain-list">${(S.Extra || []).map((v) => `<code>${esc(v)}</code>`).join("") || empty("只使用主机内置名单", "rules")}</div></section>`;
     }

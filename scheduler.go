@@ -336,6 +336,15 @@ func (a *controller) route(ctx context.Context, addr, owner string) (net.Conn, e
 		return nil, errors.New("目标已切换")
 	}
 	scope := a.forward.ctx
+	if a.unifiedHost() {
+		d := a.desktop
+		a.mu.Unlock()
+		c, err := d.openPool(ctx, addr)
+		if err != nil {
+			return nil, err
+		}
+		return authorizeStream(scope, c)
+	}
 	opts := a.exitsLocked(false)
 	adaptive := a.cfg.Adaptive
 	a.mu.Unlock()

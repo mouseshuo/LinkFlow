@@ -74,7 +74,7 @@ function downloadRoute(route, ready) {
     `<span>${esc(detail)}</span><span class="spacer"></span>${chooseSelf}`;
 }
 function canUseVerifiedIP(url) {
-  if (S.Solo || classic() || !/^https:\/\/\S+$/i.test(url)) return false;
+  if (S.Solo || classic() || S.Unified || !/^https:\/\/\S+$/i.test(url)) return false;
   try {
     return new window.URL(url).protocol === "https:";
   } catch {
@@ -120,7 +120,7 @@ function renderDownloads() {
     ${cardRow("Chrome 下载窗口", "在独立窗口中重新下载。Chrome 会尝试并行下载，实际并发数由浏览器和服务器决定。", btn("start-chrome", "打开 Chrome", "external"), "globe")}
     ${cardRow("Chrome / Edge 扩展", "右键公开文件直链，选「用汇流多路下载」。「自动加速大文件」默认关闭，可按域名开启。", btn("browser-setup", "设置扩展", "link"), "link")}
    </section>` : ""}
-   ${S.SystemView && S.Tools?.length ? `<section class="card options">${S.Tools.filter((id) => id !== "router").map((id) => {
+   ${(S.SystemView || systemLocal()) && S.Tools?.length ? `<section class="card options">${S.Tools.filter((id) => id !== "router").map((id) => {
      const [name, text] = {
        browser: ["下载浏览器", "在独立 Chrome 窗口尝试并行下载。"],
        edge: ["Edge 右键下载", "使用已配置扩展的浏览器。"],
@@ -134,10 +134,10 @@ function renderDownloads() {
     <div class="cardtitle"><h3>新建下载</h3><span class="spacer"></span>${btn("file-paste", "粘贴链接", "copy", "linkbtn")}</div>
     <label class="field">文件直链<input id="file-url" placeholder="https://…" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="8192" inputmode="url"></label>
     <div class="file-controls"><label class="field">保存名称<input id="file-name" autocomplete="off" placeholder="留空使用链接中的文件名" maxlength="160"></label>
-     <label class="field">并发上限<select id="workers">${[1, 4, 8, 10, 12, 16].map((v) => `<option value="${v}" ${v === (S.Solo || S.SystemView ? 10 : 8) ? "selected" : ""}>${v} 路</option>`).join("")}</select></label>
+     <label class="field">并发上限<select id="workers">${[1, 4, 8, 10, 12, 16].map((v) => `<option value="${v}" ${v === (S.Solo || S.SystemView || systemLocal() ? 10 : 8) ? "selected" : ""}>${v} 路</option>`).join("")}</select></label>
      ${btn("file-start", "开始下载", "down", "primary")}</div>
     <small class="hint">拖入链接也可添加。仅支持公开的 HTTP / HTTPS 文件，不读取浏览器登录信息。</small>
-    ${full ? `<div id="file-dns"></div>
+    ${full && !S.Unified ? `<div id="file-dns"></div>
     <details class="fileCompat"><summary>虚拟地址兼容 · <span id="file-compat-state"></span></summary>
      <label class="checkfield"><input type="checkbox" id="file-verified-ip" autocomplete="off" disabled>
       <span><b>仅为本次下载启用虚拟地址兼容</b>
@@ -154,7 +154,7 @@ function renderDownloads() {
     ${hint("并发数控制同时请求的分段数量，实际使用的网络出口取决于当前组的线路和负载。不会覆盖已有文件，切换加速设备前建议先完成当前下载。")}
    </section></div>`;
     const input = $("#file-url");
-    if (full) {
+    if (full && !S.Unified) {
       input.addEventListener("input", syncVerifiedIP);
       $("#file-verified-ip").addEventListener("change", syncVerifiedIP);
     }
@@ -175,7 +175,7 @@ function renderDownloads() {
   const ready = downloadReady(route);
   $("#file-device").hidden = S.Solo;
   setHTML($("#file-device"), S.Solo ? "" : downloadRoute(route, ready));
-  if (full) {
+  if (full && !S.Unified) {
     setHTML($("#file-dns"), recentDNS(lanes()));
     syncVerifiedIP();
   }

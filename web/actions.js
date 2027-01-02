@@ -286,7 +286,7 @@ async function handleAction(op, v) {
         if (S.SystemView || !S.MobileSupported || S.MobilePaused) return;
       }
       return dialog("Wi-Fi / 5G 跨网扫码",
-        hint("手机只需 LinkFlow 3.3.1 或更高版本。配对一次后，切换网络会自动重连。组网与系统加速分开调度。") +
+        hint("扫码后直接加入当前设备组。切换网络后自动重连，手机流量共享由手机自行开启。") +
         hint("主机将通过 Tailscale Funnel 开放独立的公网端口 8443。入组仍需一次性连接码。未配对的入口会随连接码失效而关闭，已配对后保留供重连。可在设备组中关闭。") +
         checkBox("manage-mobile", "允许切换加速对象", "仅为你信任的设备开启。"),
         foot("do-mobile", "开启并生成二维码", "grid"));

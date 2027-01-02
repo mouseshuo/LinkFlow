@@ -211,7 +211,11 @@ func (u *localUI) handle(w http.ResponseWriter, r *http.Request) {
 			fail(404, "未配置系统加速")
 			return
 		}
-		ctrl = ctrl.desktop.engine
+		if !ctrl.unifiedHost() && !ctrl.state().Unified {
+			ctrl = ctrl.desktop.engine
+		} else {
+			system = false
+		}
 		path = "/api/" + strings.TrimPrefix(path, "/api/system/")
 		switch path {
 		case "/api/state", "/api/action", "/api/browser-download", "/api/download-status", "/api/download", "/api/cancel-download", "/api/folder", "/api/events.csv":
@@ -219,6 +223,13 @@ func (u *localUI) handle(w http.ResponseWriter, r *http.Request) {
 			fail(404, "未找到操作")
 			return
 		}
+	}
+	if ctrl.desktop != nil && (path == "/api/download" || path == "/api/cancel-download" || path == "/api/download-status" || path == "/api/browser-download") && ctrl.state().Unified {
+		if (path == "/api/download" || path == "/api/browser-download") && !canDownload(ctrl.state()) {
+			fail(409, "请先将加速对象切换到本机")
+			return
+		}
+		ctrl = ctrl.desktop.engine
 	}
 	switch r.Method + " " + path {
 	case "GET /api/update/status", "POST /api/update/check", "POST /api/update/download", "POST /api/update/cancel", "POST /api/update/install":
@@ -264,6 +275,15 @@ func (u *localUI) handle(w http.ResponseWriter, r *http.Request) {
 			ctrl.mu.Unlock()
 		}
 		s.Download = ctrl.download.view()
+		if s.Unified && ctrl.desktop != nil {
+			s.Tools = ctrl.desktop.tools()
+			sys := ctrl.desktop.engine.state()
+			s.Extra = sys.Extra
+			if sys.RouterURL != "" {
+				s.RouterURL = sys.RouterURL
+			}
+			s.Download = ctrl.desktop.engine.download.view()
+		}
 		if !ctrl.solo {
 			s.Interfaces = networkCards()
 		}
@@ -346,7 +366,7 @@ func (u *localUI) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		var value string
 		var err error
-		if system {
+		if system || (ctrl.desktop != nil && ctrl.state().Unified && (v.Op == "tool" || v.Op == "apps" || v.Op == "router")) {
 			value, err = u.ctrl.desktop.action(v)
 		} else {
 			value, err = ctrl.ctrl(v)
