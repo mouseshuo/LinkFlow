@@ -258,11 +258,58 @@ func (d *desktopSystem) serveExit(c net.Conn) {
 		return
 	}
 	a.load.Active.Add(1)
-	stream := &measuredConn{Conn: out, laneID: e.key, total: a.load, lane: m}
+	stream := &sharedStream{
+		measuredConn: &measuredConn{Conn: out, laneID: e.key, total: a.load, lane: m},
+		downloads:    &d.engine.download, name: e.name,
+	}
 	defer stream.Close()
 	if _, err = c.Write([]byte{1}); err != nil {
 		return
 	}
 	c.SetDeadline(time.Time{})
 	bridgeTCP(c, stream)
+	if !e.peer.IsClosed() {
+		a.pool.sharedResult(m, site, stream.sent, stream.received)
+	}
+}
+
+// One reader and one writer, joined by bridgeTCP before inspecting totals.
+// Never replay a request after bytes have reached the exit.
+type sharedStream struct {
+	*measuredConn
+	downloads      *transferManager
+	name           string
+	sent, received int64
+}
+
+func (s *sharedStream) Read(buf []byte) (int, error) {
+	n, err := s.measuredConn.Read(buf)
+	if n > 0 {
+		s.received += int64(n)
+		if totals := s.downloads.shared.Load(); totals != nil {
+			totals.addShared(s.laneID, s.name, int64(n))
+		}
+	}
+	return n, err
+}
+func (s *sharedStream) Write(buf []byte) (int, error) {
+	n, err := s.measuredConn.Write(buf)
+	s.sent += int64(n)
+	return n, err
+}
+
+func (p *scheduler) sharedResult(m *metric, site uint64, sent, received int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if received > 0 {
+		if m.sites.blocked[site].reason == "empty" {
+			delete(m.sites.blocked, site)
+		}
+		m.noReplyUntil = time.Time{}
+	} else if sent > 0 {
+		now := p.clock()
+		m.sites.record(now, site, "empty", 0)
+		m.noReplies++
+		m.noReplyUntil = m.sites.blocked[site].until
+	}
 }

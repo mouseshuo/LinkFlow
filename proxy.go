@@ -176,6 +176,8 @@ func sessionDone(c net.Conn) <-chan struct{} {
 		return sessionDone(v.Conn)
 	case *authorizedConn:
 		return sessionDone(v.Conn)
+	case *sharedStream:
+		return sessionDone(v.Conn)
 	case *measuredConn:
 		return sessionDone(v.Conn)
 	case prefetched:

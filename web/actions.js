@@ -211,8 +211,8 @@ async function handleAction(op, v) {
         cardRow("状态", l.Status) +
           laneDNSHint(l) +
           (S.Unified && !owner?.SystemDevice
-            ? cardRow("共享出口连接", "尝试 " + (l.Attempts || 0) + " 次 · 建连失败 " + (l.DialFailures || 0) + " 次") +
-              hint("共享开启后，符合条件的新下载连接才会分到这里。目标连接失败时会尝试其他出口。已有连接不会迁移。")
+            ? cardRow("共享出口连接", "尝试 " + (l.Attempts || 0) + " 次 · 建连失败 " + (l.DialFailures || 0) + " 次 · 无响应 " + (l.NoReplies || 0) + " 次") +
+              hint("共享开启后，符合条件的新下载连接才会分到这里。无法建连时尝试其他出口。请求发出后未收到回复，会让这条线路暂避该地址 25 秒。已有连接不会迁移。")
             : "") +
           cardRow("累计接收 / 发送", size(l.Rx) + " / " + size(l.Tx)) +
           cardRow("活跃连接", l.Active + " 条") +

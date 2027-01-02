@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -40,6 +41,7 @@ type transferView struct {
 	Parallel, Running, Mobile    bool
 }
 type transferManager struct {
+	shared   atomic.Pointer[transferTotals]
 	totals   *transferTotals
 	mu       sync.Mutex
 	job      transferView
@@ -344,8 +346,14 @@ func (m *transferManager) run(ctx context.Context, cancel context.CancelFunc, cl
 	var finish func()
 	if req.totals != nil && req.totals.system && systemTransferMeter != nil {
 		finish = systemTransferMeter(ctx, req.totals)
+		m.shared.Store(req.totals)
 	}
 	err := segments.Fetch(ctx, client, src, f, workers, report)
+	if totals := m.shared.Swap(nil); totals != nil {
+		totals.Lock()
+		totals.sharedDone = true
+		totals.Unlock()
+	}
 	if req.totals != nil && req.totals.site != nil {
 		req.totals.site.clear()
 	}

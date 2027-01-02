@@ -34,6 +34,7 @@ type device struct {
 }
 type laneView struct {
 	Attempts     int64 `json:",omitempty"`
+	NoReplies    int64 `json:",omitempty"`
 	DialFailures int64 `json:",omitempty"`
 	RetrySeconds int64 `json:",omitempty"`
 	ObservedMS   int64 `json:",omitempty"`

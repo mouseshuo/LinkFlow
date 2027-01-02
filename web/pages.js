@@ -143,6 +143,7 @@ function laneReading(lane, mbps) {
   if (speed > 0) return speed < .005 ? "<0.01" : fmt(speed);
   if (S.Unified && !lane.ID.startsWith("system-")) {
     if (lane.Active) return "等待数据";
+    if (lane.Status === "目标无响应") return "目标无响应";
     if (lane.Status === "目标连接失败") return "目标未连通";
     return "等待新连接";
   }

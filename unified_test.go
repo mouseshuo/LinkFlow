@@ -222,3 +222,55 @@ func TestSharedExitDomain(t *testing.T) {
 		}
 	}
 }
+
+func TestSharedNoReplyAndTotals(t *testing.T) {
+	p := newScheduler()
+	now := time.Now()
+	p.clock = func() time.Time { return now }
+	opts := []exit{{key: "phone", available: true}}
+	_, m := p.reserve(opts, nil, true, 1, 0)
+	p.outcome(m, 1, 0, nil)
+	m.Active.Add(-1)
+	p.sharedResult(m, 1, 0, 0)
+	if m.noReplies != 0 {
+		t.Fatal("idle preconnect")
+	}
+	p.sharedResult(m, 1, 457, 0)
+	p.outcome(m, 1, 0, nil)
+	if _, blocked := p.reserve(opts, nil, true, 1, 0); blocked != nil {
+		t.Fatal("no-response destination still assigned")
+	}
+	v := p.describe(opts, true)[0]
+	if v.NoReplies != 1 || v.DNSIssue != "" || !v.Available || v.DialFailures != 0 {
+		t.Fatal(v)
+	}
+	_, good := p.reserve(opts, nil, true, 2, 0)
+	if good == nil {
+		t.Fatal("different destination blocked")
+	}
+	p.outcome(good, 2, 0, nil)
+	var jobs transferManager
+	totals := newTransferTotals(nil)
+	jobs.shared.Store(totals)
+	c, s := net.Pipe()
+	defer s.Close()
+	total := &meter{}
+	total.Active.Add(1)
+	stream := &sharedStream{measuredConn: &measuredConn{Conn: c, laneID: "phone", lane: m, total: total}, downloads: &jobs, name: "Mobile"}
+	defer stream.Close()
+	go func() { s.Write([]byte("payload")) }()
+	if _, err := io.ReadFull(stream, make([]byte, 7)); err != nil {
+		t.Fatal(err)
+	}
+	jobs.shared.Store(nil)
+	totals.sharedDone = true
+	totals.addShared("phone", "Mobile", 500)
+	rows := totals.snapshot()
+	if len(rows) != 1 || rows[0].Name != "Mobile" || rows[0].Bytes != 7 || m.In.Load() != 7 || stream.received != 7 {
+		t.Fatal(rows)
+	}
+	now = now.Add(26 * time.Second)
+	if _, retry := p.reserve(opts, nil, true, 1, 0); retry == nil {
+		t.Fatal("did not retry")
+	}
+}

@@ -112,7 +112,7 @@ func (h *siteHealth) record(now time.Time, key uint64, kind string, trial uint64
 	if kind == "lookup" || kind == "unclassified" {
 		ttl = 5 * time.Second
 	}
-	if kind != "unclassified" && kind != "destination" {
+	if kind != "unclassified" && kind != "destination" && kind != "empty" {
 		h.recent, h.reportUntil = kind, now.Add(90*time.Second)
 	}
 	h.blocked[key] = siteProblem{reason: kind, until: now.Add(ttl), failedTrial: trial}

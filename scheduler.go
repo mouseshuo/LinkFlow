@@ -28,6 +28,8 @@ type metric struct {
 	picked                 int64
 	attempts, dialFailures int64
 	recentFailure          time.Time
+	noReplies              int64
+	noReplyUntil           time.Time
 }
 type scheduler struct {
 	mu              sync.Mutex
@@ -117,7 +119,7 @@ func (p *scheduler) describe(exits []exit, adaptive bool) []laneView {
 	for _, e := range exits {
 		m := p.stats(e.key)
 		v := laneView{ID: e.key, Name: e.name, Owner: e.owner, Available: e.available && !now.Before(m.until), Rx: m.In.Load(), Tx: m.Out.Load(), Active: m.Active.Load(), Weight: p.weight(m, adaptive, now)}
-		v.Attempts, v.DialFailures = m.attempts, m.dialFailures
+		v.Attempts, v.DialFailures, v.NoReplies = m.attempts, m.dialFailures, m.noReplies
 		if e.available {
 			v.DNSIssue = m.sites.issue(now)
 		}
@@ -132,6 +134,8 @@ func (p *scheduler) describe(exits []exit, adaptive bool) []laneView {
 			if now.Sub(m.lastGood) < 3*time.Second {
 				v.Status = "传输中"
 			}
+		case now.Before(m.noReplyUntil):
+			v.Status = "目标无响应"
 		case now.Before(m.recentFailure):
 			v.Status = "目标连接失败"
 		default:
@@ -204,7 +208,11 @@ func (p *scheduler) outcome(m *metric, key, trial uint64, err error) {
 		m.failed = 0
 		m.recentFailure = time.Time{}
 		m.until = time.Time{}
-		delete(m.sites.blocked, key)
+		// Completing a concurrent dial does not undo a no-response
+		// observation. Only a stream with return data clears that one.
+		if m.sites.blocked[key].reason != "empty" {
+			delete(m.sites.blocked, key)
+		}
 		return
 	}
 	m.Active.Add(-1)
@@ -240,6 +248,7 @@ func (p *scheduler) resetWait() {
 		m.failed = 0
 		m.until = time.Time{}
 		m.sites = siteHealth{}
+		m.noReplyUntil = time.Time{}
 		m.recentFailure = time.Time{}
 	}
 }

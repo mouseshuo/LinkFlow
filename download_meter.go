@@ -50,10 +50,11 @@ type transferCounter struct {
 }
 type transferTotals struct {
 	sync.Mutex
-	names    map[string]string
-	received map[string]*transferCounter
-	site     *verifiedSite
-	system   bool
+	names      map[string]string
+	received   map[string]*transferCounter
+	site       *verifiedSite
+	system     bool
+	sharedDone bool
 }
 
 func newTransferTotals(lanes []laneView) *transferTotals {
@@ -62,6 +63,22 @@ func newTransferTotals(lanes []laneView) *transferTotals {
 		t.names[l.ID] = l.Name
 	}
 	return t
+}
+
+// The Windows system channel only contains original exits. Add member
+// traffic over the same interval, including streams opened before this job.
+func (t *transferTotals) addShared(id, name string, n int64) {
+	t.Lock()
+	defer t.Unlock()
+	if t.sharedDone {
+		return
+	}
+	key := "shared-" + id
+	if t.received[key] == nil {
+		t.received[key] = &transferCounter{}
+		t.names[key] = name
+	}
+	t.received[key].Add(n)
 }
 func (t *transferTotals) counter(key string) *transferCounter {
 	t.Lock()
