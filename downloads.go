@@ -93,6 +93,7 @@ func (m *transferManager) jobStatus(id string) (transferView, bool) {
 }
 
 type downloadRequest struct {
+	trace         *traceSession
 	totals        *transferTotals
 	job           string
 	browser       *nativeRequest
@@ -190,7 +191,7 @@ func (a *controller) fileClient() *http.Client {
 		ResponseHeaderTimeout: 25 * time.Second, MaxResponseHeaderBytes: 64 << 10,
 		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, TLSNextProto: map[string]func(string, *tls.Conn) http.RoundTripper{},
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			c, err := a.open(ctx, addr)
+			c, err := a.fileDial(ctx, addr)
 			if plan := planFor(ctx, addr); err == nil && plan.used != nil && fileAddress(c).reused {
 				plan.used.Store(true)
 			}
@@ -306,6 +307,7 @@ func (a *controller) startFile(req downloadRequest, url, dir string, client *htt
 	m.job = transferView{Name: req.Name, State: "准备中", Message: "正在检测服务器是否支持分段。", Started: time.Now(), Total: -1, Running: true, Mobile: runtime.GOOS == "android"}
 	m.job.ID = req.job
 	m.totals = req.totals
+	req.trace = a.traces.current()
 	go m.run(ctx, cancel, client, file, dst, url, req)
 	return nil
 }
@@ -347,6 +349,15 @@ func (m *transferManager) run(ctx context.Context, cancel context.CancelFunc, cl
 	if req.totals != nil && req.totals.system && systemTransferMeter != nil {
 		finish = systemTransferMeter(ctx, req.totals)
 		m.shared.Store(req.totals)
+	}
+	job := req.trace.begin("file", "", "")
+	if job != nil {
+		job.publish()
+		// The client and its transport wrappers are private to this job.
+		local := *client
+		local.Transport = traceTransport{client.Transport}
+		client = &local
+		ctx = segments.WithObserver(ctx, job.observe)
 	}
 	err := segments.Fetch(ctx, client, src, f, workers, report)
 	if totals := m.shared.Swap(nil); totals != nil {
@@ -426,6 +437,12 @@ func (m *transferManager) run(ctx context.Context, cancel context.CancelFunc, cl
 	}
 	if req.browser != nil && m.job.ID != "" {
 		m.saveReceiptLocked()
+	}
+	if job != nil {
+		if err == nil {
+			job.row.Written = m.job.Received
+		}
+		job.finish(traceEnd(err))
 	}
 	close(m.done)
 }

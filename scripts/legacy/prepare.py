@@ -1,6 +1,7 @@
 """Stage a private host build without adding local addresses or keys to Git."""
 from pathlib import Path
 import argparse
+import os
 import shutil
 
 p = argparse.ArgumentParser()
@@ -8,11 +9,18 @@ p.add_argument("source", type=Path)
 p.add_argument("output", type=Path)
 args = p.parse_args()
 here = Path(__file__).resolve().parent
+repo = here.parents[1]
+source = args.source.resolve(strict=True)
 dest = args.output.resolve()
-if dest.parent != (here.parents[1] / "build").resolve() or dest.exists():
-    raise ValueError("Choose a new private build directory under build/")
+# Ignored files are still in the public worktree and may be archived or
+# force-added. Resolve junctions before creating or copying anything.
+if (any(path.is_relative_to(repo) for path in
+        (source, dest, Path(os.path.abspath(args.source)), Path(os.path.abspath(args.output))))
+        or any((parent / ".git").exists() for parent in dest.parents)
+        or not source.is_dir() or not dest.parent.is_dir() or dest.exists()):
+    raise ValueError("Choose private sources and a new output directory outside Git worktrees")
 dest.mkdir()
-for f in args.source.iterdir():
+for f in source.iterdir():
     if f.suffix in {".cs", ".xaml", ".manifest"} or f.name == "build.ps1":
         shutil.copyfile(f, dest / f.name)
 shutil.copyfile(here / "GroupPool.cs", dest / "GroupPool.cs")

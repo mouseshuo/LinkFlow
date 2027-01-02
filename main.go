@@ -48,6 +48,7 @@ func parseFlags() flags {
 		fmt.Fprintln(flag.CommandLine.Output(), `
 运行中的实例支持以下命令
   status | system-status | open | url | check | stop
+  trace-start | trace | trace-stop  本机短时连接诊断，15 分钟后清除
   invite IPv4:port [manage]      生成 10 分钟单次邀请
   join [share]                   从标准输入读取邀请（请勿放进命令行）
   target ID | mode pool|local|rules|off
@@ -135,6 +136,17 @@ func cliCommand(args []string, input io.Reader) (command, error) {
 func clientCLI(r localAccess, args []string) error {
 	if len(args) == 1 {
 		switch args[0] {
+		case "trace-start", "trace", "trace-stop":
+			var body any
+			if args[0] != "trace" {
+				body = struct{}{}
+			}
+			b, err := r.call(args[0], body)
+			if err != nil {
+				return err
+			}
+			_, err = os.Stdout.Write(b)
+			return err
 		case "open", "url":
 			link, err := r.launchURL()
 			if err != nil {

@@ -134,6 +134,10 @@ func (d *desktopSystem) startPool() {
 }
 
 func (d *desktopSystem) openPool(ctx context.Context, dest string) (net.Conn, error) {
+	return d.openPoolStream(ctx, dest, nil)
+}
+
+func (d *desktopSystem) openPoolStream(ctx context.Context, dest string, file *traceSpan) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(dest)
 	if err != nil || !validWeb(dest) {
 		return nil, errors.New("invalid web destination")
@@ -162,15 +166,20 @@ func (d *desktopSystem) openPool(ctx context.Context, dest string) (net.Conn, er
 	if ip == "" {
 		return nil, errors.New("no public destination")
 	}
-	if !d.pool.ready(true) {
+	lend := file == nil
+	if !d.pool.ready(lend) {
 		d.pool.changes.Lock()
 		d.renewPool()
 		d.pool.changes.Unlock()
-		if !d.pool.ready(true) {
+		if !d.pool.ready(lend) {
 			return nil, errors.New("系统调度尚未就绪")
 		}
 	}
-	socket, err := d.poolSocket(ctx, "group-open|"+d.pool.secret+"|"+ip+"|"+port)
+	op := "group-open|" + d.pool.secret + "|" + ip + "|" + port
+	if file != nil {
+		op = "group-file|" + d.pool.secret + "|" + ip + "|" + port + "|" + file.s.id + "|" + file.row.ID
+	}
+	socket, err := d.poolSocket(ctx, op)
 	if err != nil {
 		return nil, err
 	}
@@ -240,26 +249,40 @@ func (d *desktopSystem) serveExit(c net.Conn) {
 		return
 	}
 	a := d.group
+	x := a.traces.current().begin("shared", "", addr)
+	if x != nil {
+		x.row.ID = bridgeID(challenge[:32])
+		x.row.Attempt = 1
+	}
 	sys := d.engine.state()
 	if !sys.Online || sys.Mode != "pool" || !d.pool.ready(false) {
+		if x != nil {
+			x.finish("lease")
+		}
 		return
 	}
 	a.mu.Lock()
 	exits := d.sharedLocked()
 	a.mu.Unlock()
 	site := siteKey(addr)
-	e, m := a.pool.reserve(exits, map[string]bool{}, sys.Adaptive, site, 0)
+	e, m := a.pool.reserveFor(exits, map[string]bool{}, sys.Adaptive, site, 0, x)
 	if m == nil {
+		if x != nil {
+			x.finish("unavailable")
+		}
 		return
 	}
+	x.selected(e)
+	at := time.Now()
 	out, err := guardedDial(e.peer, "egress", addr, e.guard, ipPlan{})
+	x.dial(at, err)
 	a.pool.outcome(m, site, 0, err)
 	if err != nil {
 		return
 	}
 	a.load.Active.Add(1)
 	stream := &sharedStream{
-		measuredConn: &measuredConn{Conn: out, laneID: e.key, total: a.load, lane: m},
+		measuredConn: &measuredConn{Conn: out, laneID: e.key, total: a.load, lane: m, trace: x},
 		downloads:    &d.engine.download, name: e.name,
 	}
 	defer stream.Close()

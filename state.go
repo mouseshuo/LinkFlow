@@ -97,6 +97,8 @@ type invitation struct {
 	Manage  bool
 }
 type controller struct {
+	traces                                         *traceStore
+	traceHost                                      *desktopSystem
 	mobile                                         mobileService
 	mobileDial                                     func(context.Context, string, *tls.Config) (net.Conn, error)
 	lan                                            net.Listener
@@ -145,6 +147,7 @@ type controller struct {
 func newController(dir string, c config) *controller {
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &controller{ctx: ctx, cancel: cancel, dir: dir, cfg: c, mode: "off", target: c.Local.ID, started: time.Now(), peers: make(map[string]*peer), wake: make(chan struct{}, 1), slots: make(chan struct{}, maxStreams), pool: newScheduler(), load: &meter{}, dial: dialWeb}
+	a.traces = &traceStore{}
 	a.mobile.start = startMobileEntry
 	a.network = plainInput{}
 	a.inputWake = make(chan struct{}, 1)

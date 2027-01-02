@@ -146,6 +146,10 @@ func (p *scheduler) describe(exits []exit, adaptive bool) []laneView {
 	return out
 }
 func (p *scheduler) reserve(opts []exit, tried map[string]bool, adaptive bool, key, trial uint64) (exit, *metric) {
+	return p.reserveFor(opts, tried, adaptive, key, trial, nil)
+}
+
+func (p *scheduler) reserveFor(opts []exit, tried map[string]bool, adaptive bool, key, trial uint64, trace *traceSpan) (exit, *metric) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := p.clock()
@@ -193,6 +197,20 @@ func (p *scheduler) reserve(opts []exit, tried map[string]bool, adaptive bool, k
 		winner = p.stats(dst.key)
 	}
 	if winner != nil {
+		if trace != nil {
+			switch {
+			case best == math.Inf(1):
+				trace.row.Reason = "site-probe"
+			case !adaptive:
+				trace.row.Reason = "round"
+			case best < 0:
+				trace.row.Reason = "idle"
+			case now.Before(p.cooldown):
+				trace.row.Reason = "guard"
+			default:
+				trace.row.Reason = "weighted"
+			}
+		}
 		winner.Active.Add(1)
 		winner.attempts++
 		p.serial++
@@ -284,6 +302,7 @@ func (a *controller) exitsLocked(display bool) []exit {
 
 type measuredConn struct {
 	net.Conn
+	trace  *traceSpan
 	laneID string
 	total  *meter
 	lane   *metric
@@ -291,19 +310,41 @@ type measuredConn struct {
 }
 
 func (c *measuredConn) Read(b []byte) (int, error) {
+	if c.trace != nil {
+		c.trace.ops.Add(1)
+		defer c.trace.release()
+	}
 	n, e := c.Conn.Read(b)
+	if c.trace != nil {
+		c.trace.received(n)
+		c.trace.ended(e)
+	}
 	c.total.In.Add(int64(n))
 	c.lane.In.Add(int64(n))
 	return n, e
 }
 func (c *measuredConn) Write(b []byte) (int, error) {
+	if c.trace != nil {
+		c.trace.ops.Add(1)
+		defer c.trace.release()
+	}
 	n, e := c.Conn.Write(b)
+	if c.trace != nil {
+		c.trace.tx.Add(int64(n))
+		c.trace.ended(e)
+	}
 	c.total.Out.Add(int64(n))
 	c.lane.Out.Add(int64(n))
 	return n, e
 }
 func (c *measuredConn) Close() error {
-	c.once.Do(func() { c.total.Active.Add(-1); c.lane.Active.Add(-1) })
+	c.once.Do(func() {
+		c.total.Active.Add(-1)
+		c.lane.Active.Add(-1)
+		if c.trace != nil {
+			c.trace.release()
+		}
+	})
 	return c.Conn.Close()
 }
 func (c *measuredConn) CloseWrite() error { return closeWrite(c.Conn) }
@@ -382,6 +423,15 @@ func (a *controller) route(ctx context.Context, addr, owner string) (net.Conn, e
 	tried := map[string]bool{}
 	key := siteKey(addr)
 	plan := planFor(ctx, addr)
+	session := a.traces.current()
+	parent := ""
+	if session != nil {
+		if h, _ := ctx.Value(traceKey{}).(*traceHTTP); h != nil && h.s == session {
+			parent = h.row.ID
+		} else {
+			parent = traceID()
+		}
+	}
 	for len(tried) < min(8, len(opts)) {
 		if err := scope.Err(); err != nil {
 			return nil, err
@@ -389,11 +439,20 @@ func (a *controller) route(ctx context.Context, addr, owner string) (net.Conn, e
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		e, m := a.pool.reserve(opts, tried, adaptive, key, plan.trial)
+		x := session.begin("wire", parent, addr)
+		e, m := a.pool.reserveFor(opts, tried, adaptive, key, plan.trial, x)
 		if m == nil {
+			if x != nil {
+				x.finish("unavailable")
+			}
 			break
 		}
 		tried[e.key] = true
+		if x != nil {
+			x.row.Attempt = len(tried)
+		}
+		x.selected(e)
+		dialStart := time.Now()
 		var conn net.Conn
 		var err error
 		if e.peer != nil {
@@ -401,10 +460,11 @@ func (a *controller) route(ctx context.Context, addr, owner string) (net.Conn, e
 		} else {
 			conn, err = a.dialExit(ctx, addr, e.source)
 		}
+		x.dial(dialStart, err)
 		a.pool.outcome(m, key, plan.trial, err)
 		if err == nil {
 			a.load.Active.Add(1)
-			return authorizeStream(scope, &measuredConn{Conn: conn, total: a.load, lane: m, laneID: e.key})
+			return authorizeStream(scope, &measuredConn{Conn: conn, total: a.load, lane: m, laneID: e.key, trace: x})
 		}
 	}
 	return nil, errors.New("所有可用出口都未能连接")

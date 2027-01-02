@@ -4,7 +4,7 @@
 
 ## 接入已有主机
 
-1. 使用 Python 3.10 或更高版本在仓库根目录执行 `python scripts/legacy/prepare.py <兼容主机源码目录> build/legacy-host`。脚本仅复制构建所需源码，在新目录加入 GroupPool.cs 和两个接入点。若源码不匹配即停止。不要提交生成目录。
+1. 使用 Python 3.10 或更高版本在仓库根目录执行 `python scripts/legacy/prepare.py <仓库外的兼容主机源码目录> <仓库外的新构建目录>`。先创建私有父目录，目标子目录必须尚不存在。脚本拒绝写入 Git 工作树，包括被忽略的 `build/`。脚本仅复制构建所需源码，在新目录加入 GroupPool.cs 和接入逻辑。若源码不匹配即停止。
 2. 在具备原项目构建环境的 Windows 电脑上使用新目录内的 build.ps1 构建，保留原主机配置和回退副本。先运行原服务的调度测试，再用原安装流程替换服务。普通 Windows 客户端的应用内更新不会替换这个服务。
 3. 备份 LinkFlow 私有配置。仅在系统主机本机的 `System/desktop.private.json` 中增加 `GroupHost` 和可选的 `GroupMembers`。前者取本机设备组的固定 HostID，后者将原生设备键映射到已确认的成员 ID，主机自动映射。用 `linkflow-cli status` 和 `linkflow-cli system-status` 核实身份，不能只按显示名匹配。系统服务必须绑定同一台电脑的回环地址，设备组主机保留手动代理接入和原有私网监听。
 4. 重启客户端。检查两条状态命令返回相同的目标、设备和出口。授权成员可以切换接收端。普通成员可以独立决定是否共享网络。已绑定的系统设备保留原生接入方式，系统应用名单和工具只在本地管理。

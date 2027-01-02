@@ -64,6 +64,7 @@ func openDesktop(group *controller) (*desktopSystem, error) {
 	}
 	a := newController(dir, cfg)
 	d := &desktopSystem{engine: a, group: group, unlock: unlock}
+	a.traces = group.traces
 	a.legacy = client
 	if err = a.bindClassic(); err == nil {
 		go a.watchClassic()
@@ -76,6 +77,9 @@ func openDesktop(group *controller) (*desktopSystem, error) {
 	if err = d.enableGroup(opts); err != nil {
 		d.close()
 		return nil, err
+	}
+	if d.pool != nil {
+		a.traceHost = d
 	}
 	return d, nil
 }

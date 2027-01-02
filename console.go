@@ -91,7 +91,14 @@ func (r localAccess) call(path string, payload any) ([]byte, error) {
 		return nil, errors.New("无法连接本机控制台")
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	limit := int64(2 << 20)
+	if path == "trace" || path == "trace-stop" {
+		limit = 8 << 20
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if int64(len(data)) > limit {
+		return nil, errors.New("本机控制台响应过大")
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -232,6 +239,13 @@ func (u *localUI) handle(w http.ResponseWriter, r *http.Request) {
 		ctrl = ctrl.desktop.engine
 	}
 	switch r.Method + " " + path {
+	case "POST /api/trace-start", "GET /api/trace", "POST /api/trace-stop":
+		report, err := ctrl.traceAction(r.Context(), strings.TrimPrefix(path, "/api/"))
+		if err != nil {
+			fail(409, err.Error())
+			return
+		}
+		send(200, report)
 	case "GET /api/update/status", "POST /api/update/check", "POST /api/update/download", "POST /api/update/cancel", "POST /api/update/install":
 		s, err := u.updates.action(u, strings.TrimPrefix(path, "/api/update/"))
 		if err != nil {

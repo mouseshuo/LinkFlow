@@ -22,6 +22,26 @@ type Progress struct {
 	Parallel        bool
 }
 
+// Request describes one attempt. Part is stable across suffix retries. End
+// is exclusive, or -1 for a single GET of unknown length. No URL or tag.
+type Request struct {
+	Kind             string
+	Part, Start, End int64
+	Attempt          int
+}
+
+// Observer can install transport tracing on each request. Its completion
+// callback receives the bytes actually written by this attempt (even when
+// interrupted). Requests on different workers can overlap.
+type Observer func(context.Context, Request) (context.Context, func(written int64, err error))
+
+type observerKey struct{}
+type writtenKey struct{}
+
+func WithObserver(ctx context.Context, observer Observer) context.Context {
+	return context.WithValue(ctx, observerKey{}, observer)
+}
+
 var (
 	errFallback = errors.New("range download unavailable")
 	errResponse = errors.New("invalid or inconsistent download response")
@@ -110,8 +130,8 @@ func MatchesProbe(r *http.Request) bool {
 func (d *download) fetch(ctx context.Context, workers int) error {
 	if workers > 1 {
 		var src source
-		err := retry(ctx, func() error {
-			return d.get(ctx, "bytes=0-0", "", func(r *http.Response) error {
+		err := retry(ctx, func(attempt int) error {
+			return d.get(ctx, Request{"probe", -1, 0, 1, attempt}, "", func(ctx context.Context, r *http.Response) error {
 				return d.probe(ctx, r, &src)
 			})
 		})
@@ -126,8 +146,8 @@ func (d *download) fetch(ctx context.Context, workers int) error {
 			return err
 		}
 	}
-	return retry(ctx, func() error {
-		return d.get(ctx, "", "", func(r *http.Response) error { return d.single(ctx, r) })
+	return retry(ctx, func(attempt int) error {
+		return d.get(ctx, Request{"single", 0, 0, -1, attempt}, "", d.single)
 	})
 }
 
@@ -205,7 +225,7 @@ func (d *download) parallel(ctx context.Context, src source, workers int) error 
 				if start == end {
 					return
 				}
-				if err := d.part(ctx, src, start, end, buf); err != nil {
+				if err := d.part(ctx, src, start/chunk, start, end, buf); err != nil {
 					cancel(err)
 					return
 				}
@@ -216,10 +236,9 @@ func (d *download) parallel(ctx context.Context, src source, workers int) error 
 	return context.Cause(ctx)
 }
 
-func (d *download) part(ctx context.Context, src source, start, end int64, buf []byte) error {
-	return retry(ctx, func() error {
-		value := fmt.Sprintf("bytes=%d-%d", start, end-1)
-		return d.get(ctx, value, src.tag, func(r *http.Response) error {
+func (d *download) part(ctx context.Context, src source, part, start, end int64, buf []byte) error {
+	return retry(ctx, func(attempt int) error {
+		return d.get(ctx, Request{"part", part, start, end, attempt}, src.tag, func(ctx context.Context, r *http.Response) error {
 			if r.StatusCode != http.StatusPartialContent {
 				return statusError(r)
 			}
@@ -244,6 +263,7 @@ func (d *download) part(ctx context.Context, src source, start, end int64, buf [
 
 func (d *download) copy(ctx context.Context, body io.Reader, offset, size int64, buf []byte) (int64, error) {
 	var copied int64
+	written, _ := ctx.Value(writtenKey{}).(*int64)
 	for {
 		if err := ctx.Err(); err != nil {
 			return copied, err
@@ -253,7 +273,11 @@ func (d *download) copy(ctx context.Context, body io.Reader, offset, size int64,
 			if size >= 0 && int64(n) > size-copied {
 				return copied, errResponse
 			}
-			if _, writeErr := d.file.WriteAt(buf[:n], offset+copied); writeErr != nil {
+			committed, writeErr := d.file.WriteAt(buf[:n], offset+copied)
+			if written != nil {
+				*written += int64(committed)
+			}
+			if writeErr != nil {
 				return copied, errFile
 			}
 			copied += int64(n)
@@ -269,12 +293,12 @@ func (d *download) copy(ctx context.Context, body io.Reader, offset, size int64,
 }
 
 // Only transient failures before a full response are eligible for retry.
-func retry(ctx context.Context, run func() error) error {
+func retry(ctx context.Context, run func(int) error) error {
 	for attempt := 0; ; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		err := run()
+		err := run(attempt + 1)
 		if err != errRequest || attempt == 2 {
 			return err
 		}
@@ -286,14 +310,23 @@ func retry(ctx context.Context, run func() error) error {
 	}
 }
 
-func (d *download) get(ctx context.Context, span, tag string, consume func(*http.Response) error) error {
+func (d *download) get(ctx context.Context, info Request, tag string, consume func(context.Context, *http.Response) error) (err error) {
+	if observe, _ := ctx.Value(observerKey{}).(Observer); observe != nil {
+		var written int64
+		var done func(int64, error)
+		ctx, done = observe(ctx, info)
+		if done != nil {
+			ctx = context.WithValue(ctx, writtenKey{}, &written)
+			defer func() { done(written, err) }()
+		}
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.url, nil)
 	if err != nil {
 		return errors.New("invalid download address")
 	}
 	req.Header.Set("Accept-Encoding", "identity")
-	if span != "" {
-		req.Header.Set("Range", span)
+	if info.End >= 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", info.Start, info.End-1))
 	}
 	if tag != "" {
 		req.Header.Set("If-Range", tag)
@@ -317,7 +350,7 @@ func (d *download) get(ctx context.Context, span, tag string, consume func(*http
 			return errResponse
 		}
 	}
-	return consume(r)
+	return consume(ctx, r)
 }
 
 func statusError(r *http.Response) error {

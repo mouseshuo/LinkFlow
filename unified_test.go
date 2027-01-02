@@ -136,6 +136,9 @@ func TestUnifiedSharedExit(t *testing.T) {
 	}
 	ok(t, guest, command{Op: "join", Invite: code, Share: true})
 	eventually(t, func() bool { return guest.state().Online && len(a.state().Lanes) == 1 })
+	capture := newTrace(a.state().Lanes)
+	a.traces.install(capture)
+	var bridge string
 	attempt := func(good bool) int {
 		c, s := net.Pipe()
 		defer c.Close()
@@ -143,6 +146,7 @@ func TestUnifiedSharedExit(t *testing.T) {
 		c.SetDeadline(time.Now().Add(5 * time.Second))
 		var nonce [64]byte
 		rand.Read(nonce[:32])
+		bridge = bridgeID(nonce[:32])
 		c.Write(nonce[:32])
 		buf := make([]byte, 64)
 		if _, err := io.ReadFull(c, buf); err != nil {
@@ -160,6 +164,14 @@ func TestUnifiedSharedExit(t *testing.T) {
 	}
 	if attempt(false) != 0 || attempt(true) != 5 {
 		t.Fatal("authorization or transfer failed")
+	}
+	eventually(t, func() bool {
+		rows := capture.report().Rows
+		return len(rows) > 0 && rows[0].End != "in-flight"
+	})
+	rows := capture.report().Rows
+	if len(rows) != 1 || rows[0].ID != bridge || rows[0].Lane != "e1" || rows[0].RX != 4 || rows[0].FirstUS < 0 || rows[0].LastUS < rows[0].FirstUS || rows[0].DialUS < 0 {
+		t.Fatalf("unmatched or unauthenticated shared record: %+v", rows)
 	}
 	ok(t, guest, command{Op: "share", Share: false})
 	eventually(t, func() bool { return len(a.state().Lanes) == 0 })
