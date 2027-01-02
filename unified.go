@@ -117,6 +117,7 @@ func (d *desktopSystem) combine(s, sys snapshot) snapshot {
 	s.Extra = sys.Extra
 	s.Bridge = sys.Bridge
 	s.Bridge.Target = p.id(sys.Bridge.Target)
+	s.SampleMS = sys.SampleMS
 	s.Rx = sys.Rx
 	s.Tx = sys.Tx
 	s.DownMbps = sys.DownMbps
@@ -154,9 +155,11 @@ func (d *desktopSystem) combine(s, sys snapshot) snapshot {
 	}
 	if sys.Mode == "pool" && sys.Online {
 		lanes := d.group.pool.describe(d.sharedLocked(), sys.Adaptive)
+		// The native relay already counts the incoming client socket.
+		now := time.Now().UnixMilli()
 		for _, lane := range lanes {
+			lane.ObservedMS = now
 			s.Lanes = append(s.Lanes, lane)
-			s.Connections += lane.Active
 		}
 		// System receive counters already include incoming member traffic.
 	}

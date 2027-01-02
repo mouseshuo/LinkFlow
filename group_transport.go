@@ -191,6 +191,37 @@ func poolMAC(key string, parts ...[]byte) []byte {
 	return h.Sum(nil)
 }
 
+// Accept only authenticated web CONNECT requests. Domain names are resolved
+// on the sharing device, where dialWeb checks each IP before dialing it.
+func readExitAddress(r io.Reader, key string, challenge []byte) (string, bool) {
+	var packet [7 + 253 + sha256.Size]byte
+	if _, err := io.ReadFull(r, packet[:5]); err != nil || packet[0] != 5 || packet[1] != 1 || packet[2] != 0 {
+		return "", false
+	}
+	n := 10
+	switch packet[3] {
+	case 1:
+	case 3:
+		if packet[4] == 0 || packet[4] > 253 {
+			return "", false
+		}
+		n = 7 + int(packet[4])
+	default:
+		return "", false
+	}
+	if _, err := io.ReadFull(r, packet[5:n+sha256.Size]); err != nil || !hmac.Equal(packet[n:n+sha256.Size], poolMAC(key, challenge, packet[:n])) {
+		return "", false
+	}
+	host := ""
+	if packet[3] == 1 {
+		host = netip.AddrFrom4([4]byte(packet[4:8])).String()
+	} else {
+		host = strings.ToLower(string(packet[5 : n-2]))
+	}
+	addr := net.JoinHostPort(host, strconv.Itoa(int(binary.BigEndian.Uint16(packet[n-2:n]))))
+	return addr, validWeb(addr)
+}
+
 func (d *desktopSystem) serveExit(c net.Conn) {
 	c.SetDeadline(time.Now().Add(7 * time.Second))
 	var challenge [64]byte
@@ -204,15 +235,8 @@ func (d *desktopSystem) serveExit(c net.Conn) {
 	if _, err := c.Write(append(challenge[32:], poolMAC(key, challenge[:])...)); err != nil {
 		return
 	}
-	var req [42]byte
-	if _, err := io.ReadFull(c, req[:]); err != nil || !hmac.Equal(req[10:], poolMAC(key, challenge[:], req[:10])) {
-		return
-	}
-	if req[0] != 5 || req[1] != 1 || req[2] != 0 || req[3] != 1 {
-		return
-	}
-	addr := net.JoinHostPort(netip.AddrFrom4([4]byte(req[4:8])).String(), strconv.Itoa(int(binary.BigEndian.Uint16(req[8:10]))))
-	if !validWeb(addr) {
+	addr, ok := readExitAddress(c, key, challenge[:])
+	if !ok {
 		return
 	}
 	a := d.group

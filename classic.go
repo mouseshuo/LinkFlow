@@ -35,7 +35,8 @@ type classicDashboard struct {
 	Extra                          []string
 	Version, ModeValue             int
 	Connections, Received, Elapsed int64
-	Down, Up                       float64
+	Down, Up, Total                float64
+	SourceTicks                    int64
 	Adaptive, Busy, Online         bool
 	Target, Pending, Note, Failure string
 	Lanes                          []struct {
@@ -146,6 +147,12 @@ func (c *classicClient) dashboard(d classicDashboard, host string) snapshot {
 	mode := []string{"off", "pool", "local", "rules"}[d.ModeValue]
 	s := snapshot{Profile: "classic", Mode: mode, Target: d.Target, Pending: d.Pending, Note: d.Note, Issue: d.Failure, HostID: host,
 		Extra: d.Extra, Online: true, Manage: true, Adaptive: d.Adaptive, Busy: d.Busy, Connections: d.Connections, Rx: d.Received, DownMbps: d.Down, UpMbps: d.Up, Policy: "轮询"}
+	// Physical adapter counters are sampled by the service, independently
+	// of the two-second console poll and the member heartbeat.
+	if d.SourceTicks > 0 {
+		s.SampleMS = d.SourceTicks / 10000
+		s.DownMbps = d.Total
+	}
 	if d.Adaptive {
 		s.Policy = "自适应"
 	}

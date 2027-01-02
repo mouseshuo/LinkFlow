@@ -19,13 +19,15 @@ type exit struct {
 }
 type metric struct {
 	meter
-	sites    siteHealth
-	last     int64
-	lastGood time.Time
-	speed    float64
-	failed   int
-	until    time.Time
-	picked   int64
+	sites                  siteHealth
+	last                   int64
+	lastGood               time.Time
+	speed                  float64
+	failed                 int
+	until                  time.Time
+	picked                 int64
+	attempts, dialFailures int64
+	recentFailure          time.Time
 }
 type scheduler struct {
 	mu              sync.Mutex
@@ -115,6 +117,7 @@ func (p *scheduler) describe(exits []exit, adaptive bool) []laneView {
 	for _, e := range exits {
 		m := p.stats(e.key)
 		v := laneView{ID: e.key, Name: e.name, Owner: e.owner, Available: e.available && !now.Before(m.until), Rx: m.In.Load(), Tx: m.Out.Load(), Active: m.Active.Load(), Weight: p.weight(m, adaptive, now)}
+		v.Attempts, v.DialFailures = m.attempts, m.dialFailures
 		if e.available {
 			v.DNSIssue = m.sites.issue(now)
 		}
@@ -122,9 +125,15 @@ func (p *scheduler) describe(exits []exit, adaptive bool) []laneView {
 		case !e.available:
 			v.Status = "未连接"
 		case !v.Available:
+			v.RetrySeconds = int64(math.Ceil(m.until.Sub(now).Seconds()))
 			v.Status = "稍后重试"
 		case v.Active > 0:
-			v.Status = "传输中"
+			v.Status = "连接中"
+			if now.Sub(m.lastGood) < 3*time.Second {
+				v.Status = "传输中"
+			}
+		case now.Before(m.recentFailure):
+			v.Status = "目标连接失败"
 		default:
 			v.Status = "可用"
 		}
@@ -181,6 +190,7 @@ func (p *scheduler) reserve(opts []exit, tried map[string]bool, adaptive bool, k
 	}
 	if winner != nil {
 		winner.Active.Add(1)
+		winner.attempts++
 		p.serial++
 		winner.picked = p.serial
 		p.cursor = (win + 1) % len(opts)
@@ -192,11 +202,21 @@ func (p *scheduler) outcome(m *metric, key, trial uint64, err error) {
 	defer p.mu.Unlock()
 	if err == nil {
 		m.failed = 0
+		m.recentFailure = time.Time{}
 		m.until = time.Time{}
 		delete(m.sites.blocked, key)
 		return
 	}
 	m.Active.Add(-1)
+	m.dialFailures++
+	// A negative dial reply proves that the control tunnel is alive. Do
+	// not disable an entire phone because one CDN address is unreachable.
+	if errors.Is(err, errExitDestination) {
+		now := p.clock()
+		m.recentFailure = now.Add(25 * time.Second)
+		m.sites.record(now, key, "destination", trial)
+		return
+	}
 	kind := issueCode(err)
 	if errors.Is(err, errPeerUnclassified) {
 		kind = "unclassified"
@@ -220,6 +240,7 @@ func (p *scheduler) resetWait() {
 		m.failed = 0
 		m.until = time.Time{}
 		m.sites = siteHealth{}
+		m.recentFailure = time.Time{}
 	}
 }
 func (a *controller) exitsLocked(display bool) []exit {
@@ -308,9 +329,10 @@ func guardedDial(sess *yamux.Session, kind, dest, guard string, plan ipPlan) (ne
 			}
 			// A legacy exit sends an empty failure frame, without a DNS
 			// classification. Avoid penalizing unrelated destinations.
-			if r.Error != "transport" {
-				return nil, errPeerUnclassified
+			if r.Error == "transport" {
+				return nil, errExitDestination
 			}
+			return nil, errPeerUnclassified
 		}
 		return nil, errors.New("远端出口未能建立连接")
 	}

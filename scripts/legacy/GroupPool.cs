@@ -40,8 +40,35 @@ namespace ShuoNet {
         }
     }
 
-    // Short leases ensure that exiting the desktop app restores the original
-    // schedule, even after a crash. The per-launch secret never goes to a peer.
+    // Space mobile attempts across a burst, rotating the phase each cycle so
+    // repetitive request patterns don't always assign the same CDN to the phone.
+    internal sealed class GroupSlots {
+        int index,phase,count,baseline;
+        long last;
+        bool learning;
+        internal bool Take(int extra,int original,bool adaptive,long now) {
+            lock(this) {
+                int n=extra+original;
+                if(count!=extra || baseline!=original || learning!=adaptive) {
+                    count=extra;baseline=original;learning=adaptive;
+                    index=phase=0;
+                }
+                if(adaptive && now-last>15000 && index==0)phase=0;
+                last=now;
+                int position=(index+phase)%n;
+                // The second eligible connection starts the first adaptive cycle.
+                int offset=adaptive ? position+n-1 : position+1;
+                bool take=offset*extra%n<extra;
+                if(++index==n) {
+                    index=0;
+                    if(adaptive)phase=(phase+1)%n;
+                }
+                return take;
+            }
+        }
+    }
+
+    // Short leases restore the original schedule after a desktop crash.
     internal sealed class GroupPool {
         sealed class Lease {
             internal int Port, Count, Base;
@@ -51,7 +78,8 @@ namespace ShuoNet {
         }
         readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
         volatile Lease current;
-        int serial;
+        readonly GroupSlots slots=new GroupSlots();
+        int dialing;
         internal bool Update(string[] v) {
             int port, count, baseline;
             if (!Int32.TryParse(v[4],out port) || port<1024 || port>65535 ||
@@ -81,13 +109,19 @@ namespace ShuoNet {
         }
         // Only eligible public web downloads enter the new exit set. No
         // application payload is sent until the exit has accepted the socket.
-        internal async Task<Socket> TryExit(byte[] req) {
+        internal async Task<Socket> TryExit(byte[] req,bool adaptive) {
             var l=current;
             if(l==null || l.Count==0 || l.Expires<=clock.ElapsedMilliseconds ||
-               req.Length!=10 || req[3]!=1 || !LinkHub.WebPort(req[8]*256+req[9]) ||
-               !LinkHub.Public(new IPAddress(new byte[]{req[4],req[5],req[6],req[7]})))return null;
-            int slot=(Interlocked.Increment(ref serial)&Int32.MaxValue)%(l.Count+l.Base);
-            if(slot>=l.Count)return null;
+               req.Length<8 || !LinkHub.WebPort(req[req.Length-2]*256+req[req.Length-1]))return null;
+            if(req[3]==1) {
+                if(req.Length!=10 || !LinkHub.Public(new IPAddress(new byte[]{req[4],req[5],req[6],req[7]})))return null;
+            } else if(req[3]!=3 || req[4]>253 || req.Length!=7+req[4])return null;
+            if(!slots.Take(l.Count,l.Base,adaptive,clock.ElapsedMilliseconds))return null;
+            // Slow cellular handshakes must not queue a whole burst behind one phone.
+            if(Interlocked.Increment(ref dialing)>2*l.Count){
+                Interlocked.Decrement(ref dialing);
+                return null;
+            }
             var up=new Socket(AddressFamily.InterNetwork,SocketType.Stream,ProtocolType.Tcp);
             bool keep=false;
             try {
@@ -113,7 +147,7 @@ namespace ShuoNet {
                     return up;
                 }
             }catch(Exception){return null;}
-            finally { if(!keep)up.Close(); }
+            finally { Interlocked.Decrement(ref dialing); if(!keep)up.Close(); }
         }
     }
 }

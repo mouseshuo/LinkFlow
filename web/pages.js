@@ -124,7 +124,7 @@ function plotHover() {
 }
 function telemetry() {
   const k = unit === "Mbps" ? 1 : 8;
-  return `<div class="cardtitle"><h3>实时流量</h3><span class="spacer"></span>
+  return `<div class="cardtitle"><h3>${S.Unified || S.ControlOnly ? "主机实时流量" : "实时流量"}</h3><span class="spacer"></span>
  ${btn("period", period / 60 + " 分钟", "", "tiny")}${btn("unit", unit, "", "tiny blue")}</div>
  <div class="numbers">${[
    ["接收", fmt(latest.rx / k), "rx"],
@@ -137,6 +137,17 @@ function telemetry() {
  <div class="cursor" hidden><div></div><i class="rx-mark"></i><i class="tx-mark"></i></div></div>
  <div class="cardfoot"><span>本次接收　${size(S.Rx)}</span><span class="spacer"></span>${btn("access", classic() || systemLocal() ? "系统加速" : backendName(S.Backend), "link", "linkbtn")}</div>`;
 }
+function laneReading(lane, mbps) {
+  if (!lane.Available) return lane.RetrySeconds ? lane.RetrySeconds + " 秒后重试" : lane.Status || "未连接";
+  const speed = mbps / (unit === "Mbps" ? 1 : 8);
+  if (speed > 0) return speed < .005 ? "<0.01" : fmt(speed);
+  if (S.Unified && !lane.ID.startsWith("system-")) {
+    if (lane.Active) return "等待数据";
+    if (lane.Status === "目标连接失败") return "目标未连通";
+    return "等待新连接";
+  }
+  return fmt(0);
+}
 function exits() {
   const total = lanes().reduce((n, l) => n + (latest.byLane[l.ID] || 0), 0);
   const list = lanes()
@@ -147,7 +158,7 @@ function exits() {
       const ico = lane.ID === "default" || lane.ID.startsWith("nic-") ? "wifi" : symbol(dev);
       return `<button class="lane" type="button" data-act="lane" data-value="${esc(lane.ID)}" style="--tone:var(--c${i % 5})">
    <span class="platform">${icon(ico, 16)}</span><span class="laneBody"><b><i class="dot ${lane.Available ? "up" : ""}"></i>${esc(lane.Name)}</b>
-   <span class="bar"><i style="width:${pct}%"></i></span></span><span class="rate">${lane.Available ? fmt(val / (unit === "Mbps" ? 1 : 8)) : esc(lane.Status || "未连接")}</span></button>`;
+   <span class="bar"><i style="width:${pct}%"></i></span></span><span class="rate">${esc(laneReading(lane, val))}</span></button>`;
     })
     .join("");
   return `<div class="cardtitle"><h3>网络出口</h3><small>${available().length} / ${lanes().length}</small><div class="spacer"></div><small>${unit}</small></div>

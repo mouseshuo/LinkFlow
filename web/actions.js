@@ -210,6 +210,10 @@ async function handleAction(op, v) {
         l.Name,
         cardRow("状态", l.Status) +
           laneDNSHint(l) +
+          (S.Unified && !owner?.SystemDevice
+            ? cardRow("共享出口连接", "尝试 " + (l.Attempts || 0) + " 次 · 建连失败 " + (l.DialFailures || 0) + " 次") +
+              hint("共享开启后，符合条件的新下载连接才会分到这里。目标连接失败时会尝试其他出口。已有连接不会迁移。")
+            : "") +
           cardRow("累计接收 / 发送", size(l.Rx) + " / " + size(l.Tx)) +
           cardRow("活跃连接", l.Active + " 条") +
           cardRow("调度权重", Number(l.Weight || 0).toFixed(2) + "×"),
@@ -221,11 +225,12 @@ async function handleAction(op, v) {
     case "policy":
       dialog(
         "选择调度策略",
+        hint("每条连接只走一个出口。切换策略只影响新连接，单条长连接无法同时使用多路带宽。") +
         option(
           "do-policy",
           "pulse",
           "自适应" + (S.Adaptive ? " · 当前" : ""),
-          "按近期速度与负载分配新连接。",
+          "优先使用空闲出口，再参考近期速度、活跃连接和接收网卡负载分配新连接。",
           "adaptive",
         ) +
           option(

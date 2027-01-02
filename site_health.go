@@ -13,6 +13,7 @@ var (
 	errVirtualDNS       = errors.New("only synthetic DNS addresses")
 	errProtectedDNS     = errors.New("no public DNS addresses")
 	errLookup           = errors.New("DNS lookup failed")
+	errExitDestination  = errors.New("exit could not reach destination")
 	errPeerUnclassified = errors.New("peer did not classify the connection failure")
 	benchmarkRange      = netip.MustParsePrefix("198.18.0.0/15")
 	siteSeed            = maphash.MakeSeed()
@@ -111,7 +112,7 @@ func (h *siteHealth) record(now time.Time, key uint64, kind string, trial uint64
 	if kind == "lookup" || kind == "unclassified" {
 		ttl = 5 * time.Second
 	}
-	if kind != "unclassified" {
+	if kind != "unclassified" && kind != "destination" {
 		h.recent, h.reportUntil = kind, now.Add(90*time.Second)
 	}
 	h.blocked[key] = siteProblem{reason: kind, until: now.Add(ttl), failedTrial: trial}

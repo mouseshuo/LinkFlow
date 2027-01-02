@@ -253,24 +253,33 @@ async function copyText(value) {
 function collect(s) {
   const t = Date.now(),
     prev = lastFrame;
-  if (prev && (prev.s.HostID !== s.HostID || s.Rx < prev.s.Rx || s.Tx < prev.s.Tx || t - prev.t > 8000)) {
+  if (prev && (prev.s.HostID !== s.HostID || prev.s.Online !== s.Online || prev.s.Unified !== s.Unified || s.Rx < prev.s.Rx || s.Tx < prev.s.Tx || t - prev.t > 8000)) {
     lastFrame = null;
     samples = [];
   }
   if (lastFrame && t - lastFrame.t < 550) return;
-  const dt = lastFrame ? (t - lastFrame.t) / 1000 : 1;
-  const rate = (a, b) => (lastFrame ? Math.max(0, ((a - b) * 8) / 1e6 / dt) : 0);
+  // UI polls and member heartbeats can deliver a cached host sample several times.
+  const stamped = s.SampleMS > 0 && s.Online;
+  const delta = stamped && lastFrame?.s.SampleMS ? s.SampleMS - lastFrame.s.SampleMS : null;
+  if (delta === 0) return;
+  const dt = delta ?? (lastFrame ? t - lastFrame.t : 0);
+  const rate = (a, b, ms = dt) => ms > 0 && ms <= 8000 ? Math.max(0, (a - b) * 0.008 / ms) : 0;
+  const system = s.ControlOnly || s.Unified;
   const old = lastFrame?.s,
     byLane = {};
   for (const lane of s.Lanes || []) {
     const before = old?.Lanes?.find((v) => v.ID === lane.ID);
-    byLane[lane.ID] =
-      s.Profile === "classic" ? Math.max(0, lane.Mbps || 0) : before ? rate(lane.Rx, before.Rx) : 0;
+    const native = system && (!s.Unified || lane.ID.startsWith("system-"));
+    const ms = lane.ObservedMS && before?.ObservedMS ? lane.ObservedMS - before.ObservedMS : dt;
+    // Shared exits are counted at the host heartbeat, independently of the adapter poll.
+    byLane[lane.ID] = native && (!before || !stamped || s.Mode !== "pool")
+      ? Math.max(0, lane.Mbps || 0)
+      : before ? rate(lane.Rx, before.Rx, ms) : 0;
   }
   latest = {
     t,
-    rx: s.ControlOnly ? s.DownMbps : rate(s.Rx, old?.Rx),
-    tx: s.ControlOnly || s.Unified ? s.UpMbps : rate(s.Tx, old?.Tx),
+    rx: !s.Online ? 0 : system && (dt <= 0 || !stamped || s.Mode === "off") ? s.DownMbps : rate(s.Rx, old?.Rx),
+    tx: !s.Online ? 0 : system ? s.UpMbps : rate(s.Tx, old?.Tx),
     byLane,
   };
   samples.push(latest);

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"io"
@@ -164,5 +165,60 @@ func TestUnifiedSharedExit(t *testing.T) {
 	eventually(t, func() bool { return len(a.state().Lanes) == 0 })
 	if attempt(true) != 0 || len(a.state().Devices) != 2 {
 		t.Fatal("revoked exit accepted or member lost")
+	}
+}
+
+func TestSharedExitDestinationFailure(t *testing.T) {
+	p := newScheduler()
+	now := time.Now()
+	p.clock = func() time.Time { return now }
+	opts := []exit{{key: "phone", available: true}}
+	for _, site := range []uint64{1, 2} {
+		_, m := p.reserve(opts, nil, true, site, 0)
+		if m == nil {
+			t.Fatal("failed CDN suppressed a different destination")
+		}
+		p.outcome(m, site, 0, errExitDestination)
+		if _, blocked := p.reserve(opts, nil, true, site, 0); blocked != nil {
+			t.Fatal("did not back off failed destination")
+		}
+	}
+	v := p.describe(opts, true)[0]
+	if v.DNSIssue != "" || !v.Available || v.Active != 0 || v.Attempts != 2 || v.DialFailures != 2 {
+		t.Fatal(v)
+	}
+	now = now.Add(26 * time.Second)
+	_, retry := p.reserve(opts, nil, true, 1, 0)
+	if retry == nil {
+		t.Fatal("destination never recovered")
+	}
+	p.outcome(retry, 1, 0, nil)
+	retry.Active.Add(-1)
+}
+func TestUnifiedSourceTime(t *testing.T) {
+	host, _ := unifiedTestHost(t)
+	data := classicDashboard{SourceTicks: 639345044697924780, Total: 64, Down: 30, Up: 3, Online: true, ModeValue: 1, Target: "pc", Connections: 9}
+	host.desktop.engine.parentStatus = host.desktop.engine.legacy.dashboard(data, "pc")
+	s := host.state()
+	if s.SampleMS != 63934504469792 || s.DownMbps != 64 || s.UpMbps != 3 || s.Connections != 9 {
+		t.Fatal("lost adapter sample")
+	}
+}
+
+func TestSharedExitDomain(t *testing.T) {
+	key := randText(32)
+	challenge := make([]byte, 64)
+	for _, name := range []string{"CDN.Example.com", "localhost", "10.1.1.1", "router.local", "test.internal", "a/b.com"} {
+		req := append([]byte{5, 1, 0, 3, byte(len(name))}, name...)
+		req = append(req, 1, 187)
+		data := append(req, poolMAC(key, challenge, req)...)
+		addr, ok := readExitAddress(bytes.NewReader(data), key, challenge)
+		if ok != (name == "CDN.Example.com") || ok && addr != "cdn.example.com:443" {
+			t.Fatal(name, addr, ok)
+		}
+		data[5] ^= 1
+		if _, ok = readExitAddress(bytes.NewReader(data), key, challenge); ok {
+			t.Fatal("accepted changed request")
+		}
 	}
 }

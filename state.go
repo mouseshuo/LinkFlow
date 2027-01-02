@@ -33,6 +33,11 @@ type device struct {
 	Status                                     string
 }
 type laneView struct {
+	Attempts     int64 `json:",omitempty"`
+	DialFailures int64 `json:",omitempty"`
+	RetrySeconds int64 `json:",omitempty"`
+	ObservedMS   int64 `json:",omitempty"`
+
 	DNSIssue                string `json:",omitempty"`
 	Mbps                    float64
 	ID, Name, Owner, Status string
@@ -41,7 +46,8 @@ type laneView struct {
 	Weight                  float64
 }
 type snapshot struct {
-	Unified                                                                                                                bool `json:",omitempty"`
+	SampleMS                                                                                                               int64 `json:",omitempty"`
+	Unified                                                                                                                bool  `json:",omitempty"`
 	MobileSupported, MobileOpen, MobilePaired, MobilePaused                                                                bool
 	LANListen                                                                                                              string
 	HasSystem, SystemView                                                                                                  bool
@@ -313,12 +319,13 @@ func (a *controller) snapshotLocked() snapshot {
 			if s.ControlOnly && connected {
 				s.Note = "已连接控制端，等待旧版主机恢复。"
 			}
+			s.SampleMS = 0
 			s.Rx = 0
 			s.Tx = 0
 			s.Connections = 0
 		}
 	} else {
-		s = snapshot{Profile: "host", Mode: a.mode, Target: a.target, Pending: a.pending, HostID: c.Local.ID, Manage: true, Online: true, Adaptive: c.Adaptive,
+		s = snapshot{Profile: "host", SampleMS: time.Now().UnixMilli(), Mode: a.mode, Target: a.target, Pending: a.pending, HostID: c.Local.ID, Manage: true, Online: true, Adaptive: c.Adaptive,
 			Extra: append([]string{}, c.Extra...), Domains: append([]string{}, c.Domains...), Events: append([]event{}, a.log...), Note: a.note, Started: a.started}
 		if a.hub != nil {
 			s.Listen = a.hub.Addr().String()
