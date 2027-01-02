@@ -9,29 +9,39 @@ import (
 	"time"
 )
 
-func TestUnifiedInventory(t *testing.T) {
+func unifiedTestHost(t *testing.T) (*controller, string) {
+	t.Helper()
 	host, engine := testApp(t, "Desk"), testApp(t, "Engine")
 	engine.legacy = &classicClient{localID: "pc", host: "pc", address: "127.0.0.1:17890"}
 	d := &desktopSystem{group: host, engine: engine, unlock: func() {}}
 	host.desktop = d
 	host.cfg.Listen = freeAddress(t)
-	laptop, phone := randText(16), randText(16)
+	laptop := randText(16)
 	host.cfg.Members = map[string]member{
 		laptop: {Identity: identity{laptop, "Laptop", "Windows"}},
-		phone:  {Identity: identity{phone, "Laptop", "Android"}},
 	}
 	opts := desktopBinding{GroupHost: host.cfg.Local.ID, Host: "pc", Local: "pc",
 		GroupMembers: map[string]string{"desk": laptop}, Names: map[string]string{"desk": "Laptop"}}
 	if err := d.enableGroup(opts); err != nil {
 		t.Fatal(err)
 	}
-	defer d.close()
+	t.Cleanup(d.close)
 	sys := snapshot{Mode: "pool", Target: "pc", HostID: "pc", Online: true, Adaptive: true, Extra: []string{"local.exe"}}
 	for _, id := range []string{"pc", "desk", "mac", "router", "pad"} {
 		sys.Devices = append(sys.Devices, device{identity: identity{id, id, "Windows"}, Online: true, Share: true, Ready: id != "pad", Active: id == "pc"})
 		sys.Lanes = append(sys.Lanes, laneView{ID: id, Owner: id, Available: true})
 	}
 	engine.parentStatus = sys
+	return host, laptop
+}
+
+func TestUnifiedInventory(t *testing.T) {
+	host, laptop := unifiedTestHost(t)
+	d := host.desktop
+	engine := d.engine
+	sys := engine.parentStatus
+	phone := randText(16)
+	host.cfg.Members[phone] = member{Identity: identity{phone, "Laptop", "Android"}}
 	for i := 0; i < 3; i++ {
 		s := host.state()
 		if !s.Unified || !s.Enabled || len(s.Devices) != 6 || len(s.Lanes) != 5 || s.Target != host.cfg.Local.ID || s.Devices[1].ID != laptop || s.Devices[5].ID != phone || s.Devices[5].Online || s.Devices[5].Share || s.Devices[4].Ready || len(s.Linked) != 1 {
@@ -60,6 +70,54 @@ func TestUnifiedInventory(t *testing.T) {
 	if s := host.state(); s.Target != "system-mac" || s.Enabled {
 		t.Fatal("wrong native target")
 	}
+}
+
+func TestUnifiedMemberReconnect(t *testing.T) {
+	host, laptop := unifiedTestHost(t)
+	phone := testApp(t, "Phone")
+	phone.cfg.Local.Platform = "Android"
+	code := ok(t, host, command{Op: "invite"})
+	ok(t, phone, command{Op: "join", Invite: code})
+	reg, local := phone.cfg.Parent, phone.cfg.Local
+
+	// Drive the same reconnect and status calls as watch, pausing between
+	// sessions so the offline roster can be checked deterministically.
+	connect := func() *peer {
+		t.Helper()
+		if err := phone.reconnect(reg, local); err != nil {
+			t.Fatal(err)
+		}
+		phone.mu.Lock()
+		p := phone.parent
+		phone.mu.Unlock()
+		if p == nil || phone.syncMember(p) {
+			t.Fatal("expected a connected, unselected member")
+		}
+		s := phone.state()
+		if !s.Online || !s.Unified || s.Share || s.Manage || len(s.Extra) != 0 || len(s.Events) != 0 {
+			t.Fatal("incorrect member state or private host data exposed")
+		}
+		ids := []string{s.HostID, laptop, "system-mac", "system-router", "system-pad", local.ID}
+		if len(s.Devices) != len(ids) || len(s.Lanes) != 5 || s.Target != s.HostID {
+			t.Fatal("expected the original five exits and a sixth device")
+		}
+		for i, id := range ids {
+			if s.Devices[i].ID != id || !s.Devices[i].Online || i < 5 && s.Lanes[i].Owner != id {
+				t.Fatalf("incorrect member or lane at index %d", i)
+			}
+		}
+		return p
+	}
+	connect().session.Close()
+	eventually(t, func() bool {
+		s := host.state()
+		return !phone.state().Online && len(s.Devices) == 6 && !s.Devices[5].Online
+	})
+	s := phone.state()
+	if !s.Unified || len(s.Devices) != 6 || len(s.Lanes) != 0 || s.Target != "" {
+		t.Fatal("offline member lost the roster or retained live routing")
+	}
+	connect()
 }
 
 func TestUnifiedSharedExit(t *testing.T) {
