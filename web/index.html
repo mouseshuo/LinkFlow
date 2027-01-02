@@ -24,65 +24,21 @@
       ><span id="progress">正在连接本机控制台…</span>
     </div>
     <div id="shell" hidden>
-      <aside>
-        <button class="brand" data-page="overview" aria-label="返回网络总览">
-          <img src="/logo.svg" width="36" height="36" alt="" /><b>LinkFlow</b><span>汇流</span>
-        </button>
-        <nav id="nav" aria-label="功能导航"></nav>
-        <div class="sidehead">
-          <b>我的设备</b><small id="device-count"></small><span class="spacer"></span
-          ><button
-            data-act="search"
-            class="iconbtn"
-            aria-label="搜索设备"
-            title="搜索设备 Ctrl + K"
-            data-icon="search"
-          ></button
-          ><button
-            id="side-add"
-            data-act="pair"
-            class="iconbtn"
-            aria-label="添加设备"
-            title="添加设备"
-            data-icon="plus"
-          ></button>
-        </div>
-        <div class="searchBox" hidden>
-          <input
-            id="find"
-            type="search"
-            placeholder="搜索设备"
-            autocomplete="off"
-            maxlength="40"
-            aria-label="搜索设备"
-          />
-        </div>
-        <div id="members"></div>
-        <footer>
-          <button class="navitem" data-page="settings"><i data-icon="settings"></i>偏好设置</button
-          ><button class="account" data-page="settings" id="account"></button>
-        </footer>
-      </aside>
-      <button id="shade" aria-label="关闭菜单" data-act="menu"></button>
       <main>
         <header>
-          <button class="iconbtn mobile" data-act="menu" aria-label="菜单" data-icon="menu"></button>
-          <h1 id="title">网络总览</h1>
-          <span id="health"></span>
-          <div class="spacer"></div>
-          <button
-            class="ghost accountTop"
-            id="link-group"
-            data-act="group"
-            aria-label="设备组"
-          ></button>
-          <button class="ghost" data-act="check" title="检测线路" aria-label="检测线路">
-            <i data-icon="pulse"></i><span>检测线路</span>
+          <button class="brand" data-page="overview" aria-label="返回总览">
+            <img src="/logo.svg" width="32" height="32" alt="" /><b>LinkFlow</b><span>汇流</span>
           </button>
-          <div class="vr"></div>
-          <button class="iconbtn" data-act="theme" aria-label="切换配色" title="切换配色"></button>
+          <nav id="nav" aria-label="功能导航"></nav>
+          <h1 id="title" class="sr">总览</h1>
+          <div class="spacer"></div>
+          <span id="health"></span>
+          <button class="ghost" id="link-group" data-act="group" aria-label="设备组"></button>
+          <button class="iconbtn themeTop" data-act="theme" aria-label="切换配色" title="切换配色"></button>
           <button class="iconbtn" data-act="more" title="更多操作" aria-label="更多操作" data-icon="more"></button>
         </header>
+        <div id="receipt" hidden></div>
+        <div id="update-notice" role="status" hidden></div>
         <section id="body" tabindex="-1"></section>
         <div id="status"></div>
       </main>

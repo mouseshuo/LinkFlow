@@ -24,6 +24,8 @@ Paired members pin the host certificate and store a revocable device token so th
 
 ## 3. Share connections and pick a device
 
+Development builds offer two options on **总览**. **指定设备** pins a single receiver. **空闲互助** selects one receiver with sustained demand and uses only idle members that have opted in to sharing. Active transfers delay automatic switching. Restarting the host returns to manual selection. The steps below describe release 3.4.2.
+
 Each device completes its own campus or ISP authentication independently. Test each uplink separately. A single campus account may share one bandwidth cap across devices, so extra adapters or devices may not increase speed.
 
 - **Members** offer bandwidth only after you manually enable **偏好设置 → 共享本机出口** (off by default).

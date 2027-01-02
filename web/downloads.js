@@ -6,13 +6,13 @@ function renderStandalone() {
       `<img src="/logo.svg" width="33" height="33" alt=""><h1 id="down-title">LinkFlow</h1><span class="tag">多路下载</span><span class="spacer"></span>
  ${btn("file-folder", "下载目录", "folder", "secondary")}${btn("file-quit", "退出", "power", "textbtn")}`;
   renderDownloads();
-  const foot = "下载使用当前系统网络。请先在汇流主机启用多路加速。";
+  const link = linkState();
+  const foot = link === "ok" ? "下载使用当前系统网络。请先在汇流主机启用多路加速。" : link === "lost" ? "无法连接本机服务，下方是最后一次收到的进度。" : "本机服务响应延迟，正在重试。";
   setHTML(
     $("#status"),
-    `<span class="safe">${icon("shield")}</span><span>${foot}</span><span class="spacer"></span><time>v${esc(S.Version)}</time>`,
+    `<span class="safe ${link === "ok" ? "" : "warning"}">${icon(link === "ok" ? "shield" : "info")}</span><span>${foot}</span><span class="spacer"></span><time>v${esc(S.Version)}</time>`,
   );
 }
-
 // Keep the native listing local to the downloads page. The state poll must
 // not rescan the directory or replace the buttons on every tick.
 function renderCompleted(transfer) {
@@ -59,17 +59,19 @@ function downloadReady(route = routeState()) {
 }
 function downloadRoute(route, ready) {
   const here = S.Mode === "pool" && S.Target === S.LocalID;
-  const count = available().length;
+  const count = forNewConnections().length;
   if (ready) {
-    const text = count === 1 ? "仅 1 条可用出口，无法叠加带宽" : `当前有 ${count} 条可用出口，实际使用条数取决于文件和线路`;
+    const text = count === 0 ? "正在完成已有连接，等待可用出口" : count === 1 ? "仅 1 条可用出口，无法叠加带宽" : `${count} 条可用出口，实际使用条数取决于文件和线路`;
     return badge("本机已加速") + `<span>${text}</span>`;
   }
   const waiting = !route.active && !route.off;
-  const detail = waiting ? route.note : S.Manage ? "请先切到本机并启用多路加速。" : "请让主机将多路加速切到本机。";
+  const detail = waiting ? route.note : autoOn() && S.Manage ? "空闲互助正在加速其他设备。切到本机会改为指定设备。" : S.Manage ? "请先切到本机并启用多路加速。" : "请让主机将多路加速切到本机。";
   const self = local();
   const chooseSelf = here
     ? ""
-    : btn("choose", "切到本机", "switch", "secondary", S.LocalID, can() && self?.Ready && self.Online ? "" : "disabled");
+    : !S.Manage
+      ? ""
+      : btn("choose", "切到本机", "switch", "secondary", S.LocalID, can() && self?.Ready && self.Online ? "" : "disabled");
   return badge(waiting ? route.label : "本机未加速", route.warn ? "warn" : "neutral") +
     `<span>${esc(detail)}</span><span class="spacer"></span>${chooseSelf}`;
 }
@@ -93,9 +95,9 @@ function exitContributions(t) {
   const entries = (t.ByExit || []).filter((v) => v.Bytes > 0);
   if (!entries.length) return "";
   const sum = entries.reduce((total, row) => total + row.Bytes, 0);
-  const title = t.SystemTotals ? "下载期间的出口流量" : "文件分段来源";
+  const title = t.SystemTotals ? "下载期间的出口流量" : "本文件分段来源";
   let note = t.SystemTotals
-    ? "按系统下载计数器计算，可能包含同时进行的其他下载和协议开销。"
+    ? "按系统计数器计算，可能包含同时进行的其他下载和协议开销，不等于本文件的来源。"
     : "按本文件各连接收到的响应正文统计，含重试。仅列出实际接收数据的出口。";
   if (entries.some((v) => v.VerifiedIP === true))
     note += "「已用兼容地址」表示该出口通过已验证的公网地址收到了本文件的数据。";
@@ -108,28 +110,54 @@ function exitContributions(t) {
     ${hint(note)}
   </div>`;
 }
+const toolNames = {
+  browser: ["下载浏览器", "在独立 Chrome 窗口尝试并行下载。"],
+  edge: ["Edge 右键下载", "使用已配置扩展的浏览器。"],
+  steam: ["Steam 下载 · 实验", "完全退出 Steam 后再启动。"],
+  diagnostics: ["下载诊断", "查看 Steam 连接和各条线路的流量。"],
+  guide: ["下载指南与实测", "在本机查看操作说明和实测记录。"],
+};
+// A half-written link survives a visit to another page, in memory only.
+let draft = null;
+function keepDraft() {
+  if ($("#file-url")) draft = { url: value("file-url"), name: value("file-name"), workers: value("workers") };
+}
+let flowKey = "",
+  flowMarks = [],
+  flowAt = 0;
+function transferFlow(t, now = mono()) {
+  const id = [t.ID, t.Started, t.Name].join("|");
+  if (id !== flowKey || (flowMarks.length && t.Received < last(flowMarks).n)) {
+    flowKey = id;
+    flowMarks = [];
+    flowAt = now;
+  }
+  if (!t.Running) return { text: "" };
+  if (!flowMarks.length || t.Received > last(flowMarks).n) {
+    flowMarks.push({ t: now, n: t.Received || 0 });
+    flowAt = now;
+  }
+  flowMarks = flowMarks.filter((m, i, all) => now - m.t <= 10000 || i === all.length - 1);
+  // Checking and hashing move no bytes. The engine's own state explains them.
+  const working = /摘要|校验|合并|检查|准备/.test(t.State || "");
+  if (working || !(t.Received > 0) || (t.Total > 0 && t.Received >= t.Total)) return { text: "" };
+  const quiet = now - flowAt;
+  if (quiet >= 10000) return { text: `已有 ${Math.floor(quiet / 5000) * 5} 秒没有收到新数据`, stalled: true };
+  const first = flowMarks[0],
+    end = last(flowMarks),
+    speed = end.t - first.t >= 3000 ? ((end.n - first.n) * 1000) / (end.t - first.t) : 0;
+  const left = t.Total > 0 && speed > 0 && t.Rate > 0 ? (t.Total - t.Received) / speed : 0;
+  const wait = !left ? "" : left < 60 ? " · 剩余不到 1 分钟" : left < 5400 ? ` · 剩余约 ${Math.round(left / 60)} 分钟` : ` · 剩余约 ${(left / 3600).toFixed(1)} 小时`;
+  return { text: fileRate(t.Rate) + wait };
+}
 function renderDownloads() {
   const transfer = S.Download || {};
   const full = !S.Solo && !classic();
   if (!$("#file-panel")) {
-    body.innerHTML = `<div id="file-panel" class="wrap">
-   <div class="dhero"><span class="modeIcon">${icon("down", 24)}</span><div><h2>多路下载</h2>
-   <p>${S.Solo ? "一个文件并行分段，完成后自动合并。只需文件直链。" : "浏览器已有的单连接下载不会自动拆分。粘贴文件直链，汇流会在服务器支持时分段下载并合并。"}</p></div></div>
+    const tools = (S.SystemView || systemLocal()) && S.Tools?.length ? S.Tools.filter((id) => toolNames[id]) : [];
+    body.innerHTML = `<div id="file-panel" class="wrap">${S.Solo ? "" : pageHead("多路下载")}
    <div id="file-device" class="routeInfo"></div>
-   ${full && !window.LinkFlowAndroid ? `<section class="card options" id="browser-option">
-    ${cardRow("Chrome 下载窗口", "在独立窗口中重新下载。Chrome 会尝试并行下载，实际并发数由浏览器和服务器决定。", btn("start-chrome", "打开 Chrome", "external"), "globe")}
-    ${cardRow("Chrome / Edge 扩展", "右键公开文件直链，选「用汇流多路下载」。「自动加速大文件」默认关闭，可按域名开启。", btn("browser-setup", "设置扩展", "link"), "link")}
-   </section>` : ""}
-   ${(S.SystemView || systemLocal()) && S.Tools?.length ? `<section class="card options">${S.Tools.filter((id) => id !== "router").map((id) => {
-     const [name, text] = {
-       browser: ["下载浏览器", "在独立 Chrome 窗口尝试并行下载。"],
-       edge: ["Edge 右键下载", "使用已配置扩展的浏览器。"],
-       steam: ["Steam 下载 · 实验", "完全退出 Steam 后再启动。"],
-       diagnostics: ["下载诊断", "查看 Steam 连接和各条线路的流量。"],
-       guide: ["下载指南与实测", "在本机查看操作说明和实测记录。"],
-     }[id];
-     return cardRow(name, text, btn("tool", "打开", "external", "secondary", id), "down");
-   }).join("")}</section>` : ""}
+   <div class="fileColumns"><div>
    <section class="card">
     <div class="cardtitle"><h3>新建下载</h3><span class="spacer"></span>${btn("file-paste", "粘贴链接", "copy", "linkbtn")}</div>
     <label class="field">文件直链<input id="file-url" placeholder="https://…" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="8192" inputmode="url"></label>
@@ -148,11 +176,23 @@ function renderDownloads() {
    </section>
    <section class="card" id="file-current"></section>
    ${window.LinkFlowAndroid?.listDownloads ? '<section class="card" id="file-library"></section>' : ""}
+   </div><div>
+   ${full && !window.LinkFlowAndroid ? `<section class="card options" id="browser-option"><h3>浏览器</h3>
+    ${cardRow("Chrome 下载窗口", "在独立窗口中重新下载。Chrome 会尝试并行下载，实际并发数由浏览器和服务器决定。", btn("start-chrome", "打开 Chrome", "external"), "globe")}
+    ${cardRow("Chrome / Edge 扩展", "右键公开文件直链，选「用汇流多路下载」。「自动加速大文件」默认关闭，可按域名开启。", btn("browser-setup", "设置扩展", "link"), "link")}
+   </section>` : ""}
+   ${tools.length ? `<section class="card options"><h3>本机工具</h3>${tools.map((id) => cardRow(...toolNames[id], btn("tool", "打开", "external", "secondary", id), "down")).join("")}</section>` : ""}
    <section class="card notes">
     <h3>哪些文件能走多路？</h3>
+    ${hint(S.Solo ? "一个文件并行分段，完成后自动合并。只需文件直链。" : "浏览器已有的单连接下载不会自动拆分。粘贴文件直链，汇流会在服务器支持时分段下载并合并。")}
     ${hint("文件服务器需要支持字节范围请求，且提供可验证的文件版本。汇流会先检查这两项，条件不足时尝试单连接下载。")}
     ${hint("并发数控制同时请求的分段数量，实际使用的网络出口取决于当前组的线路和负载。不会覆盖已有文件，切换加速设备前建议先完成当前下载。")}
-   </section></div>`;
+   </section></div></div></div>`;
+    if (draft) {
+      $("#file-url").value = draft.url;
+      $("#file-name").value = draft.name;
+      $("#workers").value = draft.workers;
+    }
     const input = $("#file-url");
     if (full && !S.Unified) {
       input.addEventListener("input", syncVerifiedIP);
@@ -167,6 +207,7 @@ function renderDownloads() {
         .trim();
       if (/^https?:\/\//i.test(url)) {
         input.value = url;
+        keepDraft();
         syncVerifiedIP();
       }
     });
@@ -186,11 +227,12 @@ function renderDownloads() {
     el.disabled = transfer.Running;
   const files = renderCompleted(transfer);
   const saved = transfer.SHA256 && files?.find((file) => file.name === transfer.Name);
+  const flow = transferFlow(transfer);
   $("#file-current").hidden = !transfer.State || !!(files && transfer.SHA256 && !saved);
   if ($("#file-current").hidden) return;
   const t = transfer,
     pct = t.Total > 0 ? Math.min(100, (t.Received / t.Total) * 100) : 0;
-  const speed = t.Running ? size(t.Rate) + "/s" : "";
+  const link = linkState();
   let controls = "";
   if (t.Running) controls = btn("file-stop", "取消下载", "close", "danger");
   else if (t.SHA256) {
@@ -201,8 +243,8 @@ function renderDownloads() {
   setHTML(
     $("#file-current"),
     `<div class="cardtitle"><h3 class="fileTitle">${esc(t.Name)}</h3><span class="spacer"></span>${badge(t.State, t.State === "未完成" ? "warn" : t.Running || t.SHA256 ? "" : "neutral")}</div>
- <div class="progressBar"><i style="width:${t.Total > 0 ? pct : t.SHA256 ? 100 : 0}%"></i></div>
- <div class="tinyStats"><span>${size(t.Received)}${t.Total > 0 ? " / " + size(t.Total) : ""} ${t.Total > 0 ? "· " + pct.toFixed(1) + "%" : ""}</span><span>${speed}</span></div>
+ <div class="progressBar ${t.Running && !(t.Total > 0) ? "unknown" : ""}" role="progressbar" aria-label="下载进度" ${t.Total > 0 ? `aria-valuenow="${Math.floor(pct)}" aria-valuemin="0" aria-valuemax="100"` : ""}><i style="width:${t.Total > 0 ? pct.toFixed(1) : t.SHA256 ? 100 : 0}%"></i></div>
+ <div class="tinyStats"><span>${t.Total > 0 ? `${size(t.Received)} / ${size(t.Total)} · ${pct.toFixed(1)}%` : t.Received > 0 ? `已接收 ${size(t.Received)}${t.Running ? "，总大小未知" : ""}` : ""}</span><span>${t.Running ? (link === "ok" ? esc(flow.text) : "进度暂未更新") : ""}</span></div>
  ${hint(t.Message)}
  ${t.SHA256 ? `<div class="codeBox"><code>SHA-256　${esc(t.SHA256)}</code>${btn("file-copy-hash", "复制", "copy")}</div>` : ""}
  <div class="buttons">${controls}</div>${exitContributions(t)}`,
@@ -222,6 +264,7 @@ async function fileAction(op, id) {
             : (await navigator.clipboard.readText()).trim();
           if (!link || link.length > 8192 || !/^https?:\/\/\S+$/i.test(link)) throw Error();
           input.value = link;
+          keepDraft();
           syncVerifiedIP();
         } catch {
           input.focus();
@@ -248,6 +291,7 @@ async function fileAction(op, id) {
         if (option?.checked && canUseVerifiedIP(URL)) request.UseVerifiedIP = true;
         await call("download", request);
         if (option) option.checked = false;
+        draft = null;
         if (input === $("#file-url")) {
           input.value = "";
           $("#file-name").value = "";

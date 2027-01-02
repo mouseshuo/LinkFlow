@@ -19,7 +19,10 @@ import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.text.format.Formatter;
+import android.util.JsonReader;
+import android.util.JsonToken;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
@@ -33,8 +36,13 @@ import android.widget.FrameLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.ByteArrayInputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.Proxy;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import org.json.JSONObject;
 
 public final class MainActivity extends Activity {
@@ -161,7 +169,7 @@ public final class MainActivity extends Activity {
         super.onActivityResult(code,result,data);
         if (code == INSTALL_PERMISSION) {
             if (!getPackageManager().canRequestPackageInstalls()) {
-                pendingUpdate = null;
+                pendingUpdate = pendingOrigin = null;
                 hint("未授予安装权限，稍后可重试");
             }
             return;
@@ -231,7 +239,9 @@ public final class MainActivity extends Activity {
         focused = hasFocus;
         if (hasFocus && pendingUpdate != null && getPackageManager().canRequestPackageInstalls()) {
             String sha256 = pendingUpdate;
-            pendingUpdate = null;
+            String authority = pendingOrigin;
+            pendingUpdate = pendingOrigin = null;
+            if (authority == null || !authority.equals(origin)) { hint(DOWNLOAD_UNKNOWN); return; }
             requestInstall(sha256);
         }
     }
@@ -269,8 +279,9 @@ public final class MainActivity extends Activity {
     }
 
     private boolean installing;
-    private String pendingUpdate;
+    private String pendingUpdate, pendingOrigin;
     private static final int INSTALL_PERMISSION = 65;
+    private static final String DOWNLOAD_UNKNOWN = "暂时无法确认下载状态，安装包已保留，请稍后重试";
 
     @SuppressWarnings("deprecation")
     private boolean validUpdate(File file, String sha256) throws Exception {
@@ -291,15 +302,60 @@ public final class MainActivity extends Activity {
                 && current.signatures.length > 0 && Arrays.equals(current.signatures, next.signatures);
     }
 
+    // Read the same private console session as the local client. Bind it to
+    // the current WebView's loopback port and never forward its bearer token.
+    private Boolean downloadRunning(String authority) {
+        HttpURLConnection request = null;
+        try {
+            File runtime = new File(Core.home(this), "runtime.json");
+            if (!authority.matches("127\\.0\\.0\\.1:[1-9][0-9]{0,4}") || runtime.length() >= 1024) return null;
+            JSONObject access = new JSONObject(new String(Files.readAllBytes(runtime.toPath()), StandardCharsets.UTF_8));
+            Object key = access.opt("Key");
+            if (!authority.equals(access.opt("Addr")) || !(key instanceof String)
+                    || !((String) key).matches("[A-Za-z0-9_-]{64}")) return null;
+            URL url = new URL("http://" + authority + "/api/download-status");
+            if (url.getPort() > 65535 || !authority.equals(origin)) return null;
+            request = (HttpURLConnection) url.openConnection(Proxy.NO_PROXY);
+            request.setInstanceFollowRedirects(false);
+            request.setUseCaches(false);
+            request.setConnectTimeout(1000);
+            request.setReadTimeout(1500);
+            request.setRequestProperty("Authorization", "Bearer " + key);
+            if (request.getResponseCode() != HttpURLConnection.HTTP_OK
+                    || request.getContentLengthLong() > (1 << 20)) return null;
+            try (JsonReader json = new JsonReader(new InputStreamReader(request.getInputStream(), StandardCharsets.UTF_8))) {
+                Boolean running = null;
+                json.beginObject();
+                while (json.hasNext()) {
+                    if (!"Running".equals(json.nextName())) {
+                        json.skipValue();
+                    } else {
+                        if (running != null || json.peek() != JsonToken.BOOLEAN) return null;
+                        running = json.nextBoolean();
+                    }
+                }
+                json.endObject();
+                return json.peek() == JsonToken.END_DOCUMENT ? running : null;
+            }
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            if (request != null) request.disconnect();
+        }
+    }
+
     private void requestInstall(String sha256) {
-        if (installing || origin == null || isFinishing() || isDestroyed()) return;
+        if (installing || !focused || isFinishing() || isDestroyed()) return;
+        final String authority = origin;
+        if (authority == null) { hint(DOWNLOAD_UNKNOWN); return; }
         if (!getPackageManager().canRequestPackageInstalls()) {
             pendingUpdate = sha256;
+            pendingOrigin = authority;
             try {
                 hint("请允许汇流安装应用，然后返回继续更新");
                 startActivityForResult(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                         Uri.parse("package:" + getPackageName())), INSTALL_PERMISSION);
-            } catch (RuntimeException e) { pendingUpdate = null; hint("请在系统设置中允许汇流安装应用"); }
+            } catch (RuntimeException e) { pendingUpdate = pendingOrigin = null; hint("请在系统设置中允许汇流安装应用"); }
             return;
         }
         installing = true;
@@ -308,12 +364,25 @@ public final class MainActivity extends Activity {
             try { valid = validUpdate(UpdateProvider.apk(this), sha256); }
             catch (Exception e) { valid = false; }
             final boolean verified = valid;
+            // Permission settings and signature verification can both outlive
+            // the web page's initial check. Require a fresh, explicit false.
+            final long checkedAt = SystemClock.elapsedRealtime();
+            final Boolean running = verified ? downloadRunning(authority) : null;
             runOnUiThread(() -> {
                 installing = false;
-                if (origin == null || isFinishing() || isDestroyed()) return;
+                if (isFinishing() || isDestroyed()) return;
                 if (!verified) { hint("安装包、版本或应用签名不匹配，请重新检查更新"); return; }
                 if (!focused) { hint("请回到汇流点击安装更新"); return; }
+                if (!authority.equals(origin) || running == null || SystemClock.elapsedRealtime() - checkedAt > 3000) {
+                    hint(DOWNLOAD_UNKNOWN);
+                    return;
+                }
+                if (running) { hint("本机有文件正在下载，安装包已保留，请等下载完成后再安装"); return; }
                 try {
+                    if (!getPackageManager().canRequestPackageInstalls()) {
+                        hint("安装权限已关闭，安装包已保留，请重新授权后安装");
+                        return;
+                    }
                     startActivity(new Intent(Intent.ACTION_VIEW)
                             .setDataAndType(UpdateProvider.URI, UpdateProvider.MIME)
                             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
