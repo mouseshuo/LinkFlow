@@ -238,14 +238,26 @@ func (u *localUI) handle(w http.ResponseWriter, r *http.Request) {
 		s.Solo = ctrl.solo
 		s.Version = version
 		s.LANListen = ""
+		s.MobileSupported, s.MobileOpen, s.MobilePaired, s.MobilePaused = false, false, false, false
 		// Never trust presentation flags supplied by a remote peer.
 		s.SystemView, s.HasSystem, s.Tools = system, u.ctrl.desktop != nil, nil
 		if system {
 			s.Tools = u.ctrl.desktop.tools()
+			group := u.ctrl
+			group.mu.Lock()
+			s.MobileSupported = group.cfg.Listen != "" && group.cfg.Parent == nil && group.mobile.start != nil
+			s.MobilePaused = group.cfg.MobilePaused
+			group.mu.Unlock()
 		}
 		if s.LocalHost {
 			ctrl.mu.Lock()
 			s.SavedListen = ctrl.cfg.Listen
+			if !system && ctrl.cfg.Listen != "" && ctrl.cfg.Parent == nil && ctrl.mobile.start != nil {
+				s.MobileSupported = true
+				s.MobileOpen = ctrl.mobile.entry != nil
+				s.MobilePaired = ctrl.hasMobileLocked()
+				s.MobilePaused = ctrl.cfg.MobilePaused
+			}
 			if lan := ctrl.savedLANLocked(); lan != nil {
 				s.LANListen = lan.Address
 			}

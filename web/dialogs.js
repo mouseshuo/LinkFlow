@@ -56,7 +56,7 @@ function addressPicker() {
     else choices.unshift(main);
     return '<label class="field">扫码连接方式<select id="bindAddress">' +
       choices.map(x => '<option value="' + esc(x.addr) + '">' + esc(x.label + " · " + x.addr) + '</option>').join("") +
-      '</select></label>' + hint("手机连同一路由器的 Wi-Fi 时选局域网。用移动数据时，需先接入主机所在的虚拟专网，再选对应网卡。");
+      '</select></label>' + hint("普通码用于同一路由器下的设备，或已加入同一虚拟专网的设备。");
   }
   return `<details ${addresses.length ? "" : "open"}><summary>高级选项 · ${addresses.length ? "自动选择 " + esc(addresses[0].Name) : "手动指定主机地址"}</summary>
  ${formField("本机私网地址和端口", "bindAddress", "例如 192.168.0.20:19467", addresses.length ? addresses[0].Address + ":19467" : "", "text", 30, 'list="addresses"')}
@@ -74,6 +74,10 @@ function pairedRows() {
     .map((d) => cardRow(d.Name, d.Online ? "在线" : "离线", btn("forget", "移除", "trash", "tiny", d.ID)))
     .join("");
 }
+function mobileOption() {
+  return S.MobileSupported && !S.MobilePaused ?
+    option("mobile-invite", "globe", "Wi-Fi / 5G 跨网码", "手机只需 LinkFlow，换网后自动重连。") : "";
+}
 function welcome() {
   const paired = S.Listen || S.SavedListen;
   const back = S.HasSystem ? option("switch-view", "switch",
@@ -82,7 +86,7 @@ function welcome() {
   if (S.SystemView) {
     dialog("我的设备组",
       hint("当前由 " + (host()?.Name || "已配对主机") + " 调度。切换视图不会改变加速对象。") +
-      option("pick", "computer", "切换加速设备", "选择哪台设备使用当前线路。") + back);
+      option("pick", "computer", "切换加速设备", "选择哪台设备使用当前线路。") + mobileOption() + back);
     return;
   }
   if (member()) {
@@ -94,21 +98,24 @@ function welcome() {
     classic() ? "生成一次性二维码，仅允许查看或控制已接入的设备。" : "生成一次性二维码，邀请其他设备连接这台主机。");
   let more = "";
   if (paired) {
+    if (S.MobileSupported && (S.MobilePaired || S.MobileOpen || S.MobilePaused))
+      more += S.MobilePaused ? option("mobile-on", "globe", "恢复跨网连接", "已暂停，配对记录已保留。") :
+        option("mobile-off", "globe", "关闭跨网入口", S.MobileOpen ? "允许已配对设备通过 Wi-Fi 和 5G 重连。" : "等待主机的跨网服务恢复。");
     more += option("rebind-host", "link", "更换主机地址", paired);
     if (classic() ? !S.Linked?.length : devices().length <= 1)
       more += option("closehub", "power", "关闭监听", "停用当前连接码，停止接收配对。");
   } else if (!classic() && devices().length <= 1 && !S.Bridge?.Enabled) {
     more = option("join", "link", "加入设备组", "用安卓设备扫一扫，或粘贴主机生成的连接码。");
   }
-  dialog("设备组", invite + more + pairedRows() + back);
+  dialog("设备组", mobileOption() + invite + more + pairedRows() + back);
 }
 function joinForm() {
   dialog(
     "连接已有设备组",
-    hint("请先连接主机所在的 Wi-Fi，或接入同一虚拟专网。再扫主机生成的一次性二维码。") +
-      `<label class="field">连接码<textarea id="invite-code" maxlength="4096" spellcheck="false" placeholder="粘贴 lfc1. 开头的连接码" autofocus></textarea></label>
+    hint("使用 5G 或不同 Wi-Fi 时，请扫主机生成的「Wi-Fi / 5G 跨网码」。同一局域网可用普通码。") +
+      `<label class="field">连接码<textarea id="invite-code" maxlength="4096" spellcheck="false" placeholder="粘贴一次性连接码" autofocus></textarea></label>
  <div class="subactions">${scanButton()}${btn("paste-code", "粘贴连接码", "copy", "linkbtn")}</div>` +
-      checkBox("share-on-join", "共享本机出口", "允许组内选中的设备使用这台设备的带宽。"),
+      checkBox("share-on-join", "共享本机出口", "让组内选中的设备使用本机网络，会消耗手机流量。仅加速本机时无需勾选。"),
     foot("do-join", "连接设备组", "link"),
     "joinDialog",
   );
@@ -120,23 +127,26 @@ function inviteForm() {
   }
   dialog(
     "连接新设备",
+    mobileOption() +
     hint("为自己的设备生成一次性连接码，10 分钟内有效。请勿转发给其他组。") +
       checkBox("manage-invite", "允许切换加速对象", "受信任的设备可以选择组内目标、调整模式和调度。", true) +
       addressPicker(),
     foot("do-invite", "生成二维码", "grid"),
   );
 }
-async function newLink(address = S.Listen, manage = true) {
-  const r = await action("invite", { Address: address, Manage: manage, LocalNetwork: true }, "", true);
+async function newLink(address = S.Listen, manage = true, mobile = false) {
+  if (mobile) notice("正在启动跨网入口…");
+  const r = await action("invite", { Address: address, Manage: manage, LocalNetwork: !mobile, Mobile: mobile, Allow: mobile }, "", true);
   if (!r) return;
   lastLink = r.Value;
+  if (mobile) notice("跨网码已生成");
   dialog(
     "连接新设备",
     `<div class="qr">
  ${r.QR ? `<img src="${r.QR}" alt="LinkFlow 一次性连接码" width="216" height="216">` : ""}
  <b>${manage ? "连接自己的设备" : "仅接入，不授予控制权限"}</b>
  <small id="expiry"></small></div>` +
-      hint((/^100\./.test(address) ? "请先接入主机所在的专网，再打开 LinkFlow 扫码。" : "请先连接同一路由器的 Wi-Fi，再打开 LinkFlow 扫码。") + " 主机 " + address) +
+      hint(mobile ? "用新版 LinkFlow 扫码，手机可使用 Wi-Fi 或 5G。首次启用请等待域名生效。" : (/^100\./.test(address) ? "请先接入主机所在的专网，再打开 LinkFlow 扫码。" : "请先连接同一路由器的 Wi-Fi，再打开 LinkFlow 扫码。") + " 主机 " + address) +
       `<div class="codeBox"><code>${esc(lastLink)}</code>${btn("copy-link", "复制", "copy", "secondary")}</div>`,
     btn("revoke", "撤销连接码", "close", "secondary") + btn("close", "完成", "", "primary"),
     "qrDialog",

@@ -185,7 +185,7 @@ public final class MainActivity extends Activity {
         }
         if (code == SCAN && result == RESULT_OK && data != null) {
             String value = data.getStringExtra("code");
-            if (value != null && value.matches("lfc1\\.[a-zA-Z0-9_-]{72}"))
+            if (value != null && value.matches("(?:lfc1\\.[a-zA-Z0-9_-]{72}|lfc2\\.[a-zA-Z0-9_-]{96,295})"))
                 web.evaluateJavascript("window.linkFlowConnection("+JSONObject.quote(value)+")",null);
         }
         if (code == SAVE) {

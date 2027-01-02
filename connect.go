@@ -25,6 +25,9 @@ func compactInvite(addr, key string, cert []byte) string {
 }
 func (a *controller) decodeLink(code string) (inviteCode, error) {
 	code = strings.TrimSpace(code)
+	if strings.HasPrefix(code, mobilePrefix) {
+		return a.decodeMobile(code)
+	}
 	if !strings.HasPrefix(code, connectPrefix) {
 		return parseInvite(code)
 	}

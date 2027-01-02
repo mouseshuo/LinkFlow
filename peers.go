@@ -205,6 +205,22 @@ func (a *controller) listenLocked(addr string) error {
 	return a.bindHostLocked(addr, listenScope{})
 }
 func (a *controller) invite(cmd command) (string, error) {
+	if cmd.Mobile {
+		if !cmd.Allow {
+			return "", errors.New("请确认允许开启跨网入口")
+		}
+		a.mu.Lock()
+		if len(a.cfg.Members) >= deviceLimit {
+			a.mu.Unlock()
+			return "", errors.New("设备数量已到上限")
+		}
+		a.mobile.starting++
+		a.mu.Unlock()
+		defer func() { a.mu.Lock(); a.mobile.starting--; a.maintainMobileLocked(); a.mu.Unlock() }()
+		if err := a.ensureMobile(true); err != nil {
+			return "", err
+		}
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.cfg.Parent != nil {
@@ -217,7 +233,13 @@ func (a *controller) invite(cmd command) (string, error) {
 	if addr == "" {
 		addr = a.cfg.Listen
 	}
-	if cmd.LocalNetwork && a.cfg.Listen != "" && addr != a.cfg.Listen {
+	if cmd.Mobile {
+		e := a.mobile.entry
+		if e == nil {
+			return "", errors.New("跨网入口已关闭，请重试")
+		}
+		addr = e.Addr().String()
+	} else if cmd.LocalNetwork && a.cfg.Listen != "" && addr != a.cfg.Listen {
 		scope, err := currentScope(addr)
 		if err != nil {
 			return "", err
@@ -231,6 +253,11 @@ func (a *controller) invite(cmd command) (string, error) {
 	code := randText(32)
 	a.invitation = invitation{Address: addr, Digest: digest(code), Expiry: time.Now().Add(10 * time.Minute), Manage: cmd.Manage}
 	a.syncLANLocked()
+	a.maintainMobileLocked()
+	if cmd.Mobile {
+		a.eventLocked("配对", "已生成 Wi-Fi / 5G 一次性连接码，10 分钟内有效。")
+		return mobileInvite(a.mobile.entry.addr, code, a.cfg.Certificate), nil
+	}
 	a.eventLocked("配对", "已创建一次性邀请，10 分钟内有效。")
 	return compactInvite(addr, code, a.cfg.Certificate), nil
 }
@@ -245,6 +272,7 @@ func (a *controller) stopHost() error {
 	}
 	c := a.cfg.copy()
 	c.Listen = ""
+	c.MobilePaused = false
 	if err := a.updateLocked(c); err != nil {
 		return err
 	}
@@ -254,6 +282,7 @@ func (a *controller) stopHost() error {
 	}
 	a.discoveryLocked()
 	a.closeLANLocked()
+	a.stopMobileLocked()
 	a.invitation = invitation{}
 	a.eventLocked("配对", "已关闭配对入口")
 	return nil
@@ -264,6 +293,9 @@ func (a *controller) acceptPeers(l net.Listener, cfg *tls.Config) {
 		c, err := l.Accept()
 		if err != nil {
 			a.mu.Lock()
+			if a.mobileListenerLocked(l) {
+				a.stopMobileLocked()
+			}
 			if a.lan == l {
 				a.closeLANLocked()
 			}
@@ -325,7 +357,7 @@ func (a *controller) handshake(l net.Listener, c *tls.Conn) {
 		}
 		secret := randText(32)
 		cfg := a.cfg.copy()
-		newMember := member{Identity: v.Who, Digest: digest(secret), Manage: inv.Manage}
+		newMember := member{Mobile: a.mobileListenerLocked(l), Identity: v.Who, Digest: digest(secret), Manage: inv.Manage}
 		if l == a.lan {
 			endpoint := a.lanBind
 			newMember.LAN = &endpoint
@@ -341,7 +373,7 @@ func (a *controller) handshake(l net.Listener, c *tls.Conn) {
 		_ = frame(c, wire{OK: true, Key: secret, Who: cfg.Local, Manage: inv.Manage, IsClassic: a.legacy != nil})
 		return
 	}
-	if !known || (l == a.lan && (m.LAN == nil || *m.LAN != a.lanBind)) || !equalKey(m.Digest, digest(v.Key)) || v.Kind != "attach" {
+	if !known || a.mobileListenerLocked(l) != m.Mobile || (l == a.lan && (m.LAN == nil || *m.LAN != a.lanBind)) || !equalKey(m.Digest, digest(v.Key)) || v.Kind != "attach" {
 		a.mu.Unlock()
 		return
 	}
@@ -374,8 +406,8 @@ func (a *controller) handshake(l net.Listener, c *tls.Conn) {
 }
 func (a *controller) contact(addr string, cert []byte, msg wire) (net.Conn, wire, error) {
 	var reply wire
-	if !validEndpoint(addr) {
-		return nil, reply, errors.New("仅支持私有网络内的配对地址")
+	if !validEndpoint(addr) && !mobileEndpoint(addr) {
+		return nil, reply, errors.New("设备组地址无效")
 	}
 	tlsCfg, err := clientTLS(cert)
 	if err != nil {
@@ -383,8 +415,15 @@ func (a *controller) contact(addr string, cert []byte, msg wire) (net.Conn, wire
 	}
 	ctx, stop := context.WithTimeout(a.ctx, 7*time.Second)
 	defer stop()
-	d := tls.Dialer{Config: tlsCfg}
-	c, err := d.DialContext(ctx, "tcp4", addr)
+	conn, err := a.dialPeer(ctx, addr)
+	if err != nil {
+		return nil, reply, errors.New("主机连接失败，请检查网络或跨网入口")
+	}
+	c := tls.Client(conn, tlsCfg)
+	err = c.HandshakeContext(ctx)
+	if err != nil {
+		c.Close()
+	}
 	if err != nil {
 		return nil, reply, errors.New("主机不可达或证书未通过校验，请核对网络与邀请")
 	}
@@ -594,6 +633,7 @@ func (a *controller) stream(p *peer, s *yamux.Stream, fromHub bool, budget chan 
 			return
 		}
 		a.syncLANLocked()
+		a.maintainMobileLocked()
 		delete(a.peers, p.id.ID)
 		if a.target == p.id.ID || a.pending == p.id.ID || p.lease && a.mode != "off" {
 			a.fallbackLocked("接收端已退出设备组，加速已暂停。")
@@ -771,6 +811,7 @@ func (a *controller) watch() {
 		}
 		now := time.Now()
 		if !now.Before(checkLAN) {
+			a.maintainMobileLocked()
 			a.syncLANLocked()
 			checkLAN = now.Add(4 * time.Second)
 		}

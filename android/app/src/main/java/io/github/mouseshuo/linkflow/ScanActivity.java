@@ -93,7 +93,7 @@ public final class ScanActivity extends Activity implements SurfaceHolder.Callba
         try {
             PlanarYUVLuminanceSource source=new PlanarYUVLuminanceSource(bytes,width,height,0,0,width,height,false);
             String code=new QRCodeReader().decode(new BinaryBitmap(new HybridBinarizer(source))).getText();
-            if(!done && code.matches("lfc1\\.[a-zA-Z0-9_-]{72}")){
+            if(!done && code.matches("(?:lfc1\\.[a-zA-Z0-9_-]{72}|lfc2\\.[a-zA-Z0-9_-]{96,295})")){
                 done=true;
                 runOnUiThread(()->{setResult(RESULT_OK,new Intent().putExtra("code",code));finish();});
             }

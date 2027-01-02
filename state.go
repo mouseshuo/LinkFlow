@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/subtle"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -39,6 +40,7 @@ type laneView struct {
 	Weight                  float64
 }
 type snapshot struct {
+	MobileSupported, MobileOpen, MobilePaired, MobilePaused                                                                bool
 	LANListen                                                                                                              string
 	HasSystem, SystemView                                                                                                  bool
 	Tools                                                                                                                  []string `json:",omitempty"`
@@ -65,7 +67,7 @@ type snapshot struct {
 type command struct {
 	expect                                                           *selection
 	Op, Name, Address, Invite, ID, Mode, Backend, RouterURL, Profile string
-	LocalNetwork, Allow, Share, Adaptive, Manage                     bool
+	Mobile, LocalNetwork, Allow, Share, Adaptive, Manage             bool
 	Domains, Extra                                                   []string
 }
 type peer struct {
@@ -86,6 +88,8 @@ type invitation struct {
 	Manage  bool
 }
 type controller struct {
+	mobile                                         mobileService
+	mobileDial                                     func(context.Context, string, *tls.Config) (net.Conn, error)
 	lan                                            net.Listener
 	lanBind                                        lanEndpoint
 	desktop                                        *desktopSystem
@@ -132,6 +136,7 @@ type controller struct {
 func newController(dir string, c config) *controller {
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &controller{ctx: ctx, cancel: cancel, dir: dir, cfg: c, mode: "off", target: c.Local.ID, started: time.Now(), peers: make(map[string]*peer), wake: make(chan struct{}, 1), slots: make(chan struct{}, maxStreams), pool: newScheduler(), load: &meter{}, dial: dialWeb}
+	a.mobile.start = startMobileEntry
 	a.network = plainInput{}
 	a.inputWake = make(chan struct{}, 1)
 	a.forward.reset(ctx)
@@ -185,6 +190,7 @@ func (a *controller) close() {
 		case <-time.After(5 * time.Second):
 		}
 		a.mu.Lock()
+		a.stopMobileLocked()
 		a.closeLANLocked()
 		if a.beacon != nil {
 			a.beacon.Close()
@@ -380,8 +386,12 @@ func (a *controller) ctrl(cmd command) (string, error) {
 		a.mu.Lock()
 		a.invitation = invitation{}
 		a.syncLANLocked()
+		a.maintainMobileLocked()
 		a.mu.Unlock()
 		return "", nil
+	}
+	if cmd.Op == "mobile-pause" {
+		return "", a.pauseMobile(!cmd.Allow)
 	}
 	if cmd.Op == "rebind-host" {
 		return "", a.rebindHost(cmd.Address)
@@ -613,6 +623,7 @@ func (a *controller) forget(id string) error {
 		return err
 	}
 	a.syncLANLocked()
+	a.maintainMobileLocked()
 	if p := a.peers[id]; p != nil {
 		delete(a.peers, id)
 		go p.session.Close()

@@ -25,7 +25,7 @@ import (
 	"unicode/utf8"
 )
 
-const version = "3.3.0"
+const version = "3.3.1"
 const peerPort = 19467
 const defaultProxy = 17839
 const deviceLimit = 32
@@ -34,6 +34,7 @@ const serverName = "linkflow.local"
 
 type identity struct{ ID, Name, Platform string }
 type member struct {
+	Mobile   bool         `json:",omitempty"`
 	LAN      *lanEndpoint `json:",omitempty"`
 	Identity identity
 	Digest   string
@@ -45,6 +46,7 @@ type registration struct {
 	Manage                   bool
 }
 type config struct {
+	MobilePaused     bool `json:",omitempty"`
 	ClassicBinding   string
 	Local            identity
 	Listen           string
@@ -222,7 +224,7 @@ func readConfig(dir, name string, port int) (config, error) {
 	if c.Listen != "" && !validEndpoint(c.Listen) {
 		return config{}, errors.New("主机地址无效")
 	}
-	if c.Parent != nil && (!validEndpoint(c.Parent.Address) || !goodID(c.Parent.ID) || len(c.Parent.Token) != 43 || len(c.Members) > 0) {
+	if c.Parent != nil && ((!validEndpoint(c.Parent.Address) && !mobileEndpoint(c.Parent.Address)) || !goodID(c.Parent.ID) || len(c.Parent.Token) != 43 || len(c.Members) > 0) {
 		return config{}, errors.New("当前配对无效")
 	}
 	if _, err := c.serverTLS(); err != nil {

@@ -15,7 +15,7 @@ type lanEndpoint struct {
 }
 
 func (a *controller) listenerLocked(l net.Listener) bool {
-	return l != nil && (l == a.hub || l == a.lan) && a.ctx.Err() == nil
+	return l != nil && (l == a.hub || l == a.lan || a.mobileListenerLocked(l)) && a.ctx.Err() == nil
 }
 
 func (a *controller) savedLANLocked() *lanEndpoint {

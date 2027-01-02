@@ -177,7 +177,9 @@ func (a *controller) bindHostLocked(addr string, required listenScope) error {
 	}
 	a.hub = l
 	a.discoveryLocked()
-	a.invitation = invitation{}
+	if !a.mobileActiveLocked() {
+		a.invitation = invitation{}
+	}
 	go a.acceptPeers(l, tc)
 	return nil
 }
@@ -190,7 +192,9 @@ func (a *controller) checkListenerLocked() {
 	a.hub.Close()
 	a.hub = nil
 	a.discoveryLocked()
-	a.invitation = invitation{}
+	if !a.mobileActiveLocked() {
+		a.invitation = invitation{}
+	}
 	a.eventLocked("配对", "原监听地址已失效，等待原网卡和网段恢复。")
 }
 
@@ -210,7 +214,7 @@ func (a *controller) reconnect(reg *registration, id identity) error {
 	}
 	err := a.attach(reg, id, reg.Address)
 	ep, _ := netip.ParseAddrPort(reg.Address)
-	if err == nil || ep.Addr().IsLoopback() || !goodID(reg.ID) {
+	if err == nil || mobileEndpoint(reg.Address) || ep.Addr().IsLoopback() || !goodID(reg.ID) {
 		return err
 	}
 	return a.rediscover(reg, id, findHost)

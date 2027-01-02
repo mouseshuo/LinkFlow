@@ -53,16 +53,20 @@ func (a *controller) acceptProtocol(l net.Listener, c net.Conn, tc *tls.Config) 
 }
 func (a *controller) queryCertificate(addr string) (inviteCode, error) {
 	var result inviteCode
-	if !validEndpoint(addr) {
+	if !validEndpoint(addr) && !mobileEndpoint(addr) {
 		return result, errors.New("组地址无效")
 	}
-	dialer := net.Dialer{Timeout: 4 * time.Second}
-	c, err := dialer.DialContext(a.ctx, "tcp4", addr)
+	ctx, cancel := context.WithTimeout(a.ctx, 7*time.Second)
+	defer cancel()
+	c, err := a.dialPeer(ctx, addr)
 	failure := errors.New("主机没有返回有效邀请，请检查连接码是否过期、已用或已撤销，再重新生成")
 	if err != nil {
+		if mobileEndpoint(addr) {
+			return result, errors.New("跨网入口暂不可达，请确认主机在线且跨网连接已开启。首次启用可能需要等待域名生效。")
+		}
 		ep, _ := netip.ParseAddrPort(addr)
 		if cgnat.Contains(ep.Addr()) {
-			return result, errors.New("无法连接 " + addr + "。若使用 Tailscale，请先连接主机所在的网络。也可在主机选择「同一局域网」重新生成二维码，并让手机连接同一路由器的 Wi-Fi。")
+			return result, errors.New("无法连接 " + addr + "。这是专网地址。手机用 5G 时，请在主机「添加设备」中生成 Wi-Fi / 5G 跨网码，或先连接同一虚拟专网。")
 		}
 		return result, errors.New("无法连接 " + addr + "。请让手机连接主机所在的 Wi-Fi，检查主机防火墙和访客网络隔离。仅用移动数据无法直连局域网。")
 	}

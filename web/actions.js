@@ -275,6 +275,23 @@ async function handleAction(op, v) {
       return;
     case "invite":
       return inviteForm();
+    case "mobile-off":
+      return confirmAction("关闭跨网入口？", "通过跨网码连接的设备将离线，配对记录会保留。", "关闭入口", () => action("mobile-pause", { Allow: false }, "已关闭跨网入口"));
+    case "mobile-on":
+      return confirmAction("恢复跨网连接？", "主机将重新开放跨网端口，允许原有跨网成员重连。", "恢复连接", () => action("mobile-pause", { Allow: true }, "已请求恢复跨网连接"));
+    case "mobile-invite":
+      if (S.SystemView) {
+        if (S.Download?.Running) return warn("请先完成或取消当前下载。");
+        await changeGroupView();
+        if (S.SystemView || !S.MobileSupported || S.MobilePaused) return;
+      }
+      return dialog("Wi-Fi / 5G 跨网扫码",
+        hint("手机只需 LinkFlow 3.3.1 或更高版本。配对一次后，切换网络会自动重连。组网与系统加速分开调度。") +
+        hint("主机将通过 Tailscale Funnel 开放独立的公网端口 8443。入组仍需一次性连接码。未配对的入口会随连接码失效而关闭，已配对后保留供重连。可在设备组中关闭。") +
+        checkBox("manage-mobile", "允许切换加速对象", "仅为你信任的设备开启。"),
+        foot("do-mobile", "开启并生成二维码", "grid"));
+    case "do-mobile":
+      return newLink("", checked("manage-mobile"), true);
     case "do-invite":
       return newLink(readAddress(), checked("manage-invite"));
     case "copy-link":
@@ -492,7 +509,7 @@ function bindActions() {
   });
   window.linkFlowConnection = (code) => {
     if (!modal.open || dialogType !== "joinDialog") return;
-    if (!/^lfc1\.[A-Za-z0-9_-]{72}$/.test(code)) {
+    if (!/^(?:lfc1\.[A-Za-z0-9_-]{72}|lfc2\.[A-Za-z0-9_-]{96,295})$/.test(code)) {
       warn("这不是有效的 LinkFlow 连接码");
       return;
     }
