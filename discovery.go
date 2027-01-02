@@ -56,19 +56,23 @@ func (a *controller) queryCertificate(addr string) (inviteCode, error) {
 	if !validEndpoint(addr) && !mobileEndpoint(addr) {
 		return result, errors.New("组地址无效")
 	}
-	ctx, cancel := context.WithTimeout(a.ctx, 7*time.Second)
+	timeout := 7 * time.Second
+	if mobileEndpoint(addr) {
+		timeout = 10 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(a.ctx, timeout)
 	defer cancel()
 	c, err := a.dialPeer(ctx, addr)
 	failure := errors.New("主机没有返回有效邀请，请检查连接码是否过期、已用或已撤销，再重新生成")
 	if err != nil {
 		if mobileEndpoint(addr) {
-			return result, errors.New("跨网入口暂不可达，请确认主机在线且跨网连接已开启。首次启用可能需要等待域名生效。")
+			return result, mobileAccessError(err)
 		}
 		ep, _ := netip.ParseAddrPort(addr)
 		if cgnat.Contains(ep.Addr()) {
 			return result, errors.New("无法连接 " + addr + "。这是专网地址。手机用 5G 时，请在主机「添加设备」中生成 Wi-Fi / 5G 跨网码，或先连接同一虚拟专网。")
 		}
-		return result, errors.New("无法连接 " + addr + "。请让手机连接主机所在的 Wi-Fi，检查主机防火墙和访客网络隔离。仅用移动数据无法直连局域网。")
+		return result, errors.New("这是局域网码，无法连接 " + addr + "。使用 5G 时请扫主机「设备组 → Wi-Fi / 5G 跨网码」，或连接主机所在的 Wi-Fi 后重试。")
 	}
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(4 * time.Second))

@@ -5,9 +5,11 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"errors"
 	"net"
+	"net/netip"
 	"regexp"
 	"strings"
 	"sync"
@@ -64,7 +66,103 @@ func (a *controller) dialPeer(ctx context.Context, addr string) (net.Conn, error
 	if a.mobileDial != nil {
 		return a.mobileDial(ctx, addr, outer.Config)
 	}
-	return outer.DialContext(ctx, "tcp", addr)
+	// TCP success alone doesn't mean a relay can complete TLS. Give the
+	// other address family a chance even if the first TCP socket connected.
+	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	if err != nil {
+		return nil, err
+	}
+	return raceMobileTLS(ctx, ips, func(ctx context.Context, target string) (net.Conn, error) {
+		return outer.DialContext(ctx, "tcp", target)
+	})
+}
+
+func raceMobileTLS(parent context.Context, ips []netip.Addr, dial func(context.Context, string) (net.Conn, error)) (net.Conn, error) {
+	var v4, v6 []netip.Addr
+	seen := make(map[netip.Addr]bool)
+	for _, ip := range ips {
+		ip = ip.Unmap()
+		if seen[ip] || !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.Zone() != "" {
+			continue
+		}
+		seen[ip] = true
+		if ip.Is4() {
+			v4 = append(v4, ip)
+		} else {
+			v6 = append(v6, ip)
+		}
+	}
+	var targets []string
+	for i := 0; i < 4; i++ {
+		for _, family := range [][]netip.Addr{v4, v6} {
+			if i < len(family) {
+				targets = append(targets, net.JoinHostPort(family[i].String(), mobilePort))
+			}
+		}
+	}
+	if len(targets) == 0 {
+		return nil, &net.DNSError{Err: "no usable address", IsNotFound: true}
+	}
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	type result struct {
+		conn net.Conn
+		err  error
+	}
+	results := make(chan result)
+	for i, target := range targets {
+		go func() {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Duration(i) * 350 * time.Millisecond):
+			}
+			conn, err := dial(ctx, target)
+			select {
+			case results <- result{conn, err}:
+			case <-ctx.Done():
+				if conn != nil {
+					conn.Close()
+				}
+			}
+		}()
+	}
+	var first error
+	for range targets {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case r := <-results:
+			if r.err == nil {
+				return r.conn, nil
+			}
+			if first == nil {
+				first = r.err
+			}
+		}
+	}
+	return nil, first
+}
+
+// Only pre-authentication failures may be retried. A lost response after
+// sending a one-use pairing credential must never replay the join request.
+type mobileUnavailable struct{ error }
+
+func mobileAccessError(err error) error {
+	var dns *net.DNSError
+	var verify *tls.CertificateVerificationError
+	var authority x509.UnknownAuthorityError
+	var ne net.Error
+	switch {
+	case errors.As(err, &dns):
+		return mobileUnavailable{errors.New("无法解析跨网域名。首次开启后请保持主机入口打开，等几分钟再用同一个码重试")}
+	case errors.As(err, &verify), errors.As(err, &authority):
+		return errors.New("跨网服务证书验证失败。请检查系统时间和网络，未发送连接码")
+	case errors.As(err, &ne) && ne.Timeout():
+		return mobileUnavailable{errors.New("连接跨网入口 8443 超时。请确认主机未暂停跨网连接，切换 Wi-Fi 或移动数据后重试")}
+	default:
+		return mobileUnavailable{errors.New("未能与跨网入口建立安全连接。请保持主机入口开启，检查手机代理或切换网络后重试")}
+	}
 }
 
 type mobileEntry struct {

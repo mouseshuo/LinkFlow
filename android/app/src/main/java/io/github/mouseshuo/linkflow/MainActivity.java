@@ -208,6 +208,7 @@ public final class MainActivity extends Activity {
         CoreService.connect(this, freshLaunch);
         freshLaunch = false;
         if (isFinishing()) return;
+        if (origin != null) web.evaluateJavascript("window.linkFlowResumed?.()", null);
         try {
             if (discover==null) {
                 WifiManager wm = getApplicationContext().getSystemService(WifiManager.class);
@@ -322,6 +323,17 @@ public final class MainActivity extends Activity {
     }
 
     private final class Bridge {
+        // The loopback port changes on service restart, so WebView storage
+        // cannot reliably remember that this version was already shown.
+        @JavascriptInterface public boolean claimUpdateNotice(String version) {
+            if (!focused || origin == null || version == null ||
+                    !version.matches("[0-9]{1,7}\\.[0-9]{1,7}\\.[0-9]{1,7}")) return false;
+            android.content.SharedPreferences prefs = getSharedPreferences("updates", MODE_PRIVATE);
+            long now = System.currentTimeMillis(), age = now - prefs.getLong("shown", 0);
+            if (version.equals(prefs.getString("version", "")) && age >= 0 && age < 86400000L) return false;
+            prefs.edit().putString("version", version).putLong("shown", now).apply();
+            return true;
+        }
         @JavascriptInterface public void installUpdate(String sha256) {
             if (!focused || origin == null || sha256 == null || !sha256.matches("[0-9a-f]{64}")) return;
             runOnUiThread(() -> { if (focused) requestInstall(sha256); });

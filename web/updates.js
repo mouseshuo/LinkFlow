@@ -3,7 +3,53 @@
 let updateSession = 0, updatePhase = "";
 const updateAPI = (op) => call("update/" + op, op === "status" ? null : {}, key, "group");
 
-function drawUpdate(s) {
+// Run after the first successful state refresh, even when the group is
+// offline. A manual action owns the dialog and takes priority over this poll.
+let checkRequested = true, checkingQuietly = false, nextCheck = 0, pendingNotice = null, retryOnce = true;
+window.linkFlowResumed = () => { checkRequested = retryOnce = true; };
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) window.linkFlowResumed();
+});
+async function checkOnOpen() {
+  if (document.hidden || !document.hasFocus() || busy || modal.open || checkingQuietly ||
+      !window.LinkFlowAndroid?.claimUpdateNotice) return;
+  if (pendingNotice) {
+    const s = pendingNotice;
+    pendingNotice = null;
+    if (window.LinkFlowAndroid.claimUpdateNotice(s.Latest)) drawUpdate(s, true);
+    return;
+  }
+  if (!checkRequested || Date.now() < nextCheck) return;
+  checkRequested = false;
+  checkingQuietly = true;
+  const session = updateSession;
+  try {
+    let s = await updateAPI("status");
+    if (session !== updateSession || ["installing", "downloading"].includes(s.Phase)) return;
+    if (!["ready", "checking"].includes(s.Phase)) s = await updateAPI("check");
+    while (session === updateSession && s.Phase === "checking") {
+      await new Promise(resolve => setTimeout(resolve, 600));
+      if (session !== updateSession) return;
+      s = await updateAPI("status");
+    }
+    if (session !== updateSession) return;
+    if (["available", "ready"].includes(s.Phase) && s.Install === "android") pendingNotice = s;
+    if (s.Phase === "error") {
+      checkRequested = retryOnce;
+      retryOnce = false;
+    }
+    nextCheck = Date.now() + (s.Phase === "error" ? 30000 : 300000);
+  } catch {
+    // Connectivity errors stay silent. Manual checks still show diagnostics.
+    checkRequested = retryOnce;
+    retryOnce = false;
+    nextCheck = Date.now() + 30000;
+  } finally {
+    checkingQuietly = false;
+  }
+}
+
+function drawUpdate(s, automatic = false) {
   const { Phase: phase, Install: install } = s;
   updatePhase = phase;
   const loading = phase === "checking" || phase === "downloading";
@@ -19,7 +65,7 @@ function drawUpdate(s) {
   const mark = loading ? "sync" : phase === "error" ? "info" : phase === "available" ? "down" : "check";
   const state = loading ? "pending" : phase === "error" ? "failed" : "success";
   let body = `<div role="status" class="release-state ${state}">${icon(mark, 18)}<span>${esc(labels[phase])}</span></div>`;
-  let actions = loading ? btn("update-cancel", "取消") : btn("close", "关闭");
+  let actions = loading ? btn("update-cancel", "取消") : btn("close", automatic ? "稍后提醒" : "关闭");
   if (phase === "available") {
     body += hint("当前版本 " + s.Current + "　·　" + s.File + "　·　" + size(s.Total));
     actions += btn("update-download", "下载更新", "down", "primary");
@@ -46,6 +92,8 @@ function drawUpdate(s) {
 }
 
 async function handleUpdate(op, value) {
+  pendingNotice = null;
+  checkRequested = false;
   if (op === "apk") {
     if (!window.LinkFlowAndroid?.installUpdate) return warn("请使用 Android 应用安装更新");
     window.LinkFlowAndroid.installUpdate(value);
@@ -79,7 +127,7 @@ async function handleUpdate(op, value) {
   }
 }
 modal.addEventListener("close", () => {
-  if (modal.open) return;
+  if (modal.open || !updatePhase) return;
   ++updateSession;
   if (["checking", "downloading"].includes(updatePhase)) updateAPI("cancel").catch(() => {});
   updatePhase = "";

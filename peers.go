@@ -417,6 +417,9 @@ func (a *controller) contact(addr string, cert []byte, msg wire) (net.Conn, wire
 	defer stop()
 	conn, err := a.dialPeer(ctx, addr)
 	if err != nil {
+		if mobileEndpoint(addr) {
+			return nil, reply, mobileAccessError(err)
+		}
 		return nil, reply, errors.New("主机连接失败，请检查网络或跨网入口")
 	}
 	c := tls.Client(conn, tlsCfg)

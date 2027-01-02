@@ -5,8 +5,8 @@
 <key>CFBundleName</key><string>LinkFlow</string>
 <key>CFBundleDisplayName</key><string>LinkFlow 汇流</string>
 <key>CFBundleIdentifier</key><string>io.github.mouseshuo.linkflow</string>
-<key>CFBundleVersion</key><string>3.3.1</string>
-<key>CFBundleShortVersionString</key><string>3.3.1</string>
+<key>CFBundleVersion</key><string>3.3.2</string>
+<key>CFBundleShortVersionString</key><string>3.3.2</string>
 <key>CFBundleIconFile</key><string>LinkFlow</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>NSHighResolutionCapable</key><true/>

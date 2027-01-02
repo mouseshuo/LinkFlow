@@ -352,6 +352,11 @@ func (u *localUI) handle(w http.ResponseWriter, r *http.Request) {
 			value, err = ctrl.ctrl(v)
 		}
 		if err != nil {
+			var unavailable mobileUnavailable
+			if !system && v.Op == "join" && errors.As(err, &unavailable) {
+				send(409, map[string]any{"Error": err.Error(), "RetryMobile": true})
+				return
+			}
 			fail(409, err.Error())
 			return
 		}

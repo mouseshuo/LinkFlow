@@ -301,6 +301,8 @@ async function handleAction(op, v) {
     case "join":
       return joinForm();
     case "paste-code":
+      ++joinAttempt;
+      $("#join-status").textContent = "";
       try {
         $("#invite-code").value = (await navigator.clipboard.readText()).trim();
       } catch {
@@ -308,17 +310,12 @@ async function handleAction(op, v) {
       }
       return;
     case "scan":
+      ++joinAttempt;
+      $("#join-status").textContent = "";
       if (window.LinkFlowAndroid) window.LinkFlowAndroid.scan();
       return;
-    case "do-join": {
-      const r = await action(
-        "join",
-        { Invite: value("invite-code").trim(), Share: checked("share-on-join") },
-        "已连接，正在同步设备",
-      );
-      if (r) navigate("overview");
-      return;
-    }
+    case "do-join":
+      return joinGroup();
     case "closehub":
       return action("stop-sharing", {}, "已关闭配对监听");
     case "share": {
@@ -440,6 +437,10 @@ function bindActions() {
     else handleAction(el.dataset.act, el.dataset.value || "").catch((e) => warn(e.message));
   });
   document.addEventListener("input", (e) => {
+    if (e.target.id === "invite-code" || e.target.id === "share-on-join") {
+      ++joinAttempt;
+      $("#join-status").textContent = "";
+    }
     if (e.target.id === "find") renderMembers();
     if (e.target.id === "event-filter") {
       eventText = e.target.value;
@@ -514,7 +515,8 @@ function bindActions() {
       return;
     }
     $("#invite-code").value = code;
-    notice("已识别，请确认连接");
+      $("#form-error").textContent = "";
+      notice(code.startsWith("lfc2.") ? "已识别 Wi-Fi / 5G 跨网码，请确认连接" : "已识别私网码，使用 5G 请改扫跨网码");
   };
   window.linkFlowNotice = (s) => notice(s);
   window.linkFlowBack = () => {

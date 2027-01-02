@@ -5,10 +5,46 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"net"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestMobileTLSFallback(t *testing.T) {
+	ctx, stop := context.WithTimeout(context.Background(), 3*time.Second)
+	defer stop()
+	wait := make(chan struct{})
+	dial := func(ctx context.Context, target string) (net.Conn, error) {
+		switch target {
+		case "192.0.2.1:8443":
+			defer close(wait)
+			<-ctx.Done() // TCP connected but TLS never finished.
+			return nil, ctx.Err()
+		case "[2001:db8::1]:8443":
+			c, other := net.Pipe()
+			other.Close()
+			return c, nil
+		default:
+			t.Errorf("unexpected target %s", target)
+			return nil, net.ErrClosed
+		}
+	}
+	ips := []netip.Addr{netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("2001:db8::1")}
+	c, err := raceMobileTLS(ctx, ips, dial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	select {
+	case <-wait:
+	case <-ctx.Done():
+		t.Fatal("losing connection not cancelled")
+	}
+	if _, err := raceMobileTLS(ctx, ips[:1], dial); err == nil || !strings.Contains(mobileAccessError(err).Error(), "域名") {
+		t.Fatal("missing DNS diagnostic", err)
+	}
+}
 
 func TestMobileEndpointsRestricted(t *testing.T) {
 	for _, v := range []string{"127.0.0.1:8443", "host.net:8443", "h.t.ts.net:443", "h.t.ts.net:8443/", "-h.t.ts.net:8443", "h.t.ts.net@evil:8443", "h.t.ts.net.example:8443", "h.t.ts.net:8443\n"} {

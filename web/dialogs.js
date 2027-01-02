@@ -109,13 +109,35 @@ function welcome() {
   }
   dialog("设备组", mobileOption() + invite + more + pairedRows() + back);
 }
+let joinAttempt = 0;
+async function joinGroup(attempt = ++joinAttempt, retry = 0) {
+  const input = $("#invite-code"), code = input.value.trim(), share = checked("share-on-join");
+  const status = $("#join-status");
+  const current = () => attempt === joinAttempt && modal.open && $("#invite-code") === input &&
+    input.value.trim() === code && checked("share-on-join") === share;
+  $("#form-error").textContent = "";
+  status.textContent = retry ? "正在重试跨网连接（" + retry + "/5）…" : "正在连接主机…";
+  const r = await action("join", { Invite: code, Share: share }, "已连接，正在同步设备", false, e => {
+    status.textContent = "";
+    if (!current()) return true;
+    if (!e.retryMobile || !code.startsWith("lfc2.") || retry >= 5) return false;
+    status.textContent = "跨网入口还未连通，5 秒后自动重试。请保持主机入口开启，无需重新扫码。";
+    setTimeout(() => {
+      if (current() && !document.hidden && !busy) joinGroup(attempt, retry + 1);
+      else if (attempt === joinAttempt) status.textContent = "";
+    }, 5000);
+    return true;
+  });
+  if (r) navigate("overview");
+}
 function joinForm() {
   dialog(
     "连接已有设备组",
     hint("使用 5G 或不同 Wi-Fi 时，请扫主机生成的「Wi-Fi / 5G 跨网码」。同一局域网可用普通码。") +
       `<label class="field">连接码<textarea id="invite-code" maxlength="4096" spellcheck="false" placeholder="粘贴一次性连接码" autofocus></textarea></label>
  <div class="subactions">${scanButton()}${btn("paste-code", "粘贴连接码", "copy", "linkbtn")}</div>` +
-      checkBox("share-on-join", "共享本机出口", "让组内选中的设备使用本机网络，会消耗手机流量。仅加速本机时无需勾选。"),
+      checkBox("share-on-join", "共享本机出口", "让组内选中的设备使用本机网络，会消耗手机流量。仅加速本机时无需勾选。") +
+      '<div id="join-status" class="hint" role="status"></div>',
     foot("do-join", "连接设备组", "link"),
     "joinDialog",
   );
@@ -146,7 +168,7 @@ async function newLink(address = S.Listen, manage = true, mobile = false) {
  ${r.QR ? `<img src="${r.QR}" alt="LinkFlow 一次性连接码" width="216" height="216">` : ""}
  <b>${manage ? "连接自己的设备" : "仅接入，不授予控制权限"}</b>
  <small id="expiry"></small></div>` +
-      hint(mobile ? "用新版 LinkFlow 扫码，手机可使用 Wi-Fi 或 5G。首次启用请等待域名生效。" : (/^100\./.test(address) ? "请先接入主机所在的专网，再打开 LinkFlow 扫码。" : "请先连接同一路由器的 Wi-Fi，再打开 LinkFlow 扫码。") + " 主机 " + address) +
+      hint(mobile ? "用手机 LinkFlow 扫码。首次开启后，公网域名可能需要几分钟生效。请保持入口开启，重试时可沿用此码。生成其他码会使此码失效。" : (/^100\./.test(address) ? "请先接入主机所在的专网，再打开 LinkFlow 扫码。" : "请先连接同一路由器的 Wi-Fi，再打开 LinkFlow 扫码。") + " 主机 " + address) +
       `<div class="codeBox"><code>${esc(lastLink)}</code>${btn("copy-link", "复制", "copy", "secondary")}</div>`,
     btn("revoke", "撤销连接码", "close", "secondary") + btn("close", "完成", "", "primary"),
     "qrDialog",

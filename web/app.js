@@ -190,7 +190,7 @@ async function call(route, data, token = key, scope = view) {
       body: data == null ? null : JSON.stringify(data),
       cache: "no-store",
       redirect: "error",
-      signal: AbortSignal.timeout?.(24000),
+      signal: AbortSignal.timeout?.(data?.Op === "join" ? 32000 : 24000),
     });
   } catch {
     throw Error("本机服务未响应，请检查汇流是否仍在运行");
@@ -201,10 +201,14 @@ async function call(route, data, token = key, scope = view) {
   }
   if (route.endsWith(".csv") && response.ok) return response.blob();
   const result = await response.json();
-  if (!response.ok) throw Error(result.Error || "操作没有完成");
+  if (!response.ok) {
+    const error = Error(result.Error || "操作没有完成");
+    error.retryMobile = result.RetryMobile === true;
+    throw error;
+  }
   return result;
 }
-async function action(Op, params = {}, msg = "设置已保存", keep = false) {
+async function action(Op, params = {}, msg = "设置已保存", keep = false, onError = null) {
   if (busy) return;
   busy = true;
   document.body.classList.add("waiting");
@@ -215,7 +219,7 @@ async function action(Op, params = {}, msg = "设置已保存", keep = false) {
     if (msg) notice(msg);
     return answer;
   } catch (e) {
-    warn(e.message);
+    if (!onError?.(e)) warn(e.message);
     return null;
   } finally {
     busy = false;
@@ -292,6 +296,7 @@ async function refresh(force = false) {
     $("#boot").hidden = true;
     $("#shell").hidden = false;
     render();
+    if (window.LinkFlowAndroid) checkOnOpen();
   } catch (e) {
     failures++;
     if (!S) $("#progress").textContent = e.message;
