@@ -27,6 +27,8 @@ func assignedLane(conn net.Conn) string {
 		switch c := conn.(type) {
 		case *authorizedConn:
 			conn = c.Conn
+		case *forwardMeter:
+			conn = c.Conn
 		case *tls.Conn:
 			conn = c.NetConn()
 		case *measuredConn:

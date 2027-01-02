@@ -52,6 +52,7 @@ func parseFlags() flags {
   invite IPv4:port [manage]      生成 10 分钟单次邀请
   join [share]                   从标准输入读取邀请（请勿放进命令行）
   target ID | mode pool|local|rules|off
+  assist manual|auto             指定设备或空闲互助
   policy adaptive|round | share on|off
   backend manual|clash|router | name NAME
   forget ID | leave | stop-sharing | events
@@ -112,6 +113,11 @@ func cliCommand(args []string, input io.Reader) (command, error) {
 		case "forget":
 			cmd.ID = arg
 		case "mode":
+			cmd.Mode = arg
+		case "assist":
+			if arg != "manual" && arg != "auto" {
+				return cmd, bad
+			}
 			cmd.Mode = arg
 		case "name":
 			cmd.Name = arg

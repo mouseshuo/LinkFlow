@@ -176,6 +176,8 @@ func sessionDone(c net.Conn) <-chan struct{} {
 		return sessionDone(v.Conn)
 	case *authorizedConn:
 		return sessionDone(v.Conn)
+	case *forwardMeter:
+		return sessionDone(v.Conn)
 	case *sharedStream:
 		return sessionDone(v.Conn)
 	case *measuredConn:
@@ -192,6 +194,8 @@ func bridgeTrace(c net.Conn) *traceSpan {
 	switch v := c.(type) {
 	case *authorizedConn:
 		return bridgeTrace(v.Conn)
+	case *forwardMeter:
+		return bridgeTrace(v.Conn)
 	case *sharedStream:
 		return v.trace
 	case *measuredConn:
@@ -203,6 +207,25 @@ func bridgeTrace(c net.Conn) *traceSpan {
 type bridgeResult struct {
 	side string
 	err  error
+}
+
+func (r bridgeResult) sessionCause(left, right <-chan struct{}) bridgeResult {
+	var closed <-chan struct{}
+	var name string
+	switch r.side {
+	case "downstream-read", "downstream-write":
+		closed, name = left, "downstream-session"
+	case "exit-read", "exit-write":
+		closed, name = right, "exit-session"
+	default:
+		return r
+	}
+	select {
+	case <-closed:
+		return bridgeResult{side: name}
+	default:
+		return r
+	}
 }
 
 func bridgeTCP(left, right net.Conn) {
@@ -226,7 +249,7 @@ func bridgeTCP(left, right net.Conn) {
 	timer := time.NewTimer(idle)
 	defer timer.Stop()
 	done := make(chan bridgeResult, 2)
-	pump := func(dst, src net.Conn, readSide, writeSide string) bridgeResult {
+	pump := func(dst, src net.Conn, readSide, writeSide, halfClose string) bridgeResult {
 		buf := make([]byte, bridgeChunk)
 		for {
 			n, err := src.Read(buf)
@@ -243,7 +266,7 @@ func bridgeTCP(left, right net.Conn) {
 			}
 			if err == io.EOF {
 				dst.SetWriteDeadline(time.Now().Add(writeTimeout))
-				return bridgeResult{writeSide, closeWrite(dst)}
+				return bridgeResult{halfClose, closeWrite(dst)}
 			}
 			if err != nil {
 				return bridgeResult{readSide, err}
@@ -251,8 +274,8 @@ func bridgeTCP(left, right net.Conn) {
 		}
 	}
 	leftDone, rightDone := sessionDone(left), sessionDone(right)
-	go func() { done <- pump(left, right, "exit-read", "downstream-write") }()
-	go func() { done <- pump(right, left, "downstream-read", "exit-write") }()
+	go func() { done <- pump(left, right, "exit-read", "downstream-write", "downstream-half-close") }()
+	go func() { done <- pump(right, left, "downstream-read", "exit-write", "exit-half-close") }()
 	remaining := 2
 	result := bridgeResult{side: "normal"}
 	for remaining > 0 {
@@ -279,6 +302,7 @@ func bridgeTCP(left, right net.Conn) {
 	if span != nil {
 		// Deadline errors from stopping the other pump are consequences.
 		// Save the observed initiating event before generating any of them.
+		result = result.sessionCause(leftDone, rightDone)
 		span.row.Cause = result.side
 		reason := "eof"
 		if result.err != nil {

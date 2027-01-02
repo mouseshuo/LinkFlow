@@ -7,11 +7,21 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Intent;
 import android.net.ConnectivityManager;
+import android.net.LinkProperties;
 import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.TrafficStats;
+import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import java.lang.ref.WeakReference;
+import java.net.NetworkInterface;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
 
 public final class CoreService extends Service {
     private static final String CHANNEL = "linkflow-local";
@@ -20,6 +30,68 @@ public final class CoreService extends Service {
     private static volatile CoreService running;
     private static boolean stopped;
     private final Handler main = new Handler(Looper.getMainLooper());
+    private Map<Network, String> lastLinks = Collections.emptyMap();
+    private long linkGeneration;
+
+    // Called synchronously by the Go sampler, never on the UI thread. Only
+    // totals and a local change counter cross JNI. No periodic service task.
+    @SuppressWarnings("deprecation")
+    private static long[] readActivity() {
+        CoreService service = running;
+        if (service == null) return null;
+        try {
+            ConnectivityManager cm = service.getSystemService(ConnectivityManager.class);
+            Map<Network, String> links = new HashMap<>();
+            for (Network network : cm.getAllNetworks()) {
+                NetworkCapabilities caps = cm.getNetworkCapabilities(network);
+                if (caps == null) return null;
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
+                        !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) {
+                    if (Build.VERSION.SDK_INT < 31) return null;
+                    continue;
+                }
+                if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                        !caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) &&
+                        !caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) &&
+                        !caps.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH) &&
+                        !caps.hasTransport(NetworkCapabilities.TRANSPORT_USB)) continue;
+                if (Build.VERSION.SDK_INT >= 28 &&
+                        !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED)) continue;
+                LinkProperties props = cm.getLinkProperties(network);
+                if (props == null || props.getInterfaceName() == null || props.getInterfaceName().isEmpty()) return null;
+                links.put(network, props.getInterfaceName());
+            }
+            if (links.isEmpty()) return null;
+            Set<String> names = new HashSet<>(links.values());
+            long rx = 0, tx = 0;
+            if (Build.VERSION.SDK_INT >= 31) {
+                for (String name : names) {
+                    long received = TrafficStats.getRxBytes(name);
+                    long sent = TrafficStats.getTxBytes(name);
+                    if (received < 0 || sent < 0) return null;
+                    rx = Math.addExact(rx, received);
+                    tx = Math.addExact(tx, sent);
+                }
+            } else {
+                // API 26-30 exposes only system totals. Reject unknown active
+                // adapters, including VPNs and stacked translation interfaces.
+                for (NetworkInterface n : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                    if (n.isUp() && !n.isLoopback() && !names.remove(n.getName())) return null;
+                }
+                if (!names.isEmpty()) return null;
+                rx = TrafficStats.getTotalRxBytes();
+                tx = TrafficStats.getTotalTxBytes();
+            }
+            if (rx < 0 || tx < 0 || service != running) return null;
+            if (!links.equals(service.lastLinks)) {
+                service.lastLinks = links;
+                service.linkGeneration++;
+            }
+            return new long[]{rx, tx, service.linkGeneration};
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
 
     // Activity and service callbacks run on the main thread. A paused singleTask
     // window must also be closed when the notification's stop action arrives.

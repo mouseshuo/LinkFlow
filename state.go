@@ -47,6 +47,13 @@ type laneView struct {
 	Weight                  float64
 }
 type snapshot struct {
+	Assist                                                                                                                 *assistView `json:",omitempty"`
+	nativeAssist                                                                                                           bool
+	nativeReceipt                                                                                                          bool
+	nativeLoad                                                                                                             map[string]deviceReading
+	nativeSkip                                                                                                             string
+	nativeRev                                                                                                              uint64
+	nativeFallback                                                                                                         bool
 	SampleMS                                                                                                               int64 `json:",omitempty"`
 	Unified                                                                                                                bool  `json:",omitempty"`
 	MobileSupported, MobileOpen, MobilePaired, MobilePaused                                                                bool
@@ -54,6 +61,8 @@ type snapshot struct {
 	HasSystem, SystemView                                                                                                  bool
 	Tools                                                                                                                  []string `json:",omitempty"`
 	SavedListen                                                                                                            string   `json:",omitempty"`
+	InvitationActive                                                                                                       *bool    `json:",omitempty"`
+	InvitationUntilMS                                                                                                      int64    `json:",omitempty"`
 	Solo                                                                                                                   bool
 	Download                                                                                                               transferView
 	Linked                                                                                                                 []device
@@ -74,14 +83,18 @@ type snapshot struct {
 	Bridge                                                                                                                 bridgeView
 }
 type command struct {
+	onlyIdle                                                         bool
 	expect                                                           *selection
 	Op, Name, Address, Invite, ID, Mode, Backend, RouterURL, Profile string
 	Mobile, LocalNetwork, Allow, Share, Adaptive, Manage             bool
 	Domains, Extra                                                   []string
 }
 type peer struct {
+	usage                        deviceReading
 	lease, releasing, gateway    bool
 	lan                          []string
+	directLAN                    string
+	receiver                     *laneView
 	skipAck                      string
 	id                           identity
 	session                      *yamux.Session
@@ -97,6 +110,18 @@ type invitation struct {
 	Manage  bool
 }
 type controller struct {
+	assistGate                                     sync.Mutex
+	assist                                         assistControl
+	assistChanging                                 atomic.Bool
+	assistAwaiting                                 atomic.Bool
+	openFlows                                      atomic.Int64
+	localUsage                                     deviceReading
+	forwarded                                      atomic.Uint64
+	recentWeb                                      atomic.Int64
+	receiverLocal                                  metric
+	receiverTurn                                   uint64
+	receiverHolds                                  receiverHolds
+	usageEpoch                                     uint64
 	traces                                         *traceStore
 	traceHost                                      *desktopSystem
 	mobile                                         mobileService
@@ -107,6 +132,7 @@ type controller struct {
 	inputWake                                      chan struct{}
 	memberWant, changing, restorePending, quitting bool
 	gatewaySkip                                    []string
+	usageSkip                                      []string
 	gatewayAck                                     string
 	forward, sharing                               flowScope
 	download                                       transferManager
@@ -195,6 +221,9 @@ func (a *controller) run() error {
 	}
 	go a.inputWorker()
 	go a.watch()
+	if a.legacy == nil {
+		go a.watchAssist()
+	}
 	return nil
 }
 func (a *controller) close() {
@@ -392,6 +421,9 @@ func (a *controller) snapshotLocked() snapshot {
 			}
 		}
 	}
+	if c.Parent == nil && !a.solo {
+		s.Assist = a.assistViewLocked(s)
+	}
 	if s.Adaptive {
 		s.Policy = "自适应"
 	} else {
@@ -464,7 +496,7 @@ func (a *controller) ctrl(cmd command) (string, error) {
 		return "", a.stopHost()
 	case "name", "share", "backend", "interfaces", "router":
 		return "", a.settings(cmd)
-	case "select", "mode", "policy", "domains", "check":
+	case "select", "mode", "policy", "domains", "check", "assist":
 		a.mu.Lock()
 		joined := a.cfg.Parent != nil
 		p := a.parent
@@ -490,6 +522,24 @@ func (a *controller) ctrl(cmd command) (string, error) {
 	}
 }
 func (a *controller) controlHost(cmd command, actor string) error {
+	if cmd.Op == "assist" || cmd.Op == "select" || cmd.Op == "mode" {
+		a.assistGate.Lock()
+		defer a.assistGate.Unlock()
+		if cmd.Op == "assist" {
+			return a.setAssist(cmd.Mode, actor)
+		}
+		if err := a.routeControl(cmd, actor); err != nil {
+			return err
+		}
+		a.mu.Lock()
+		a.disableAssistLocked("已按手动选择退出空闲互助")
+		a.mu.Unlock()
+		return nil
+	}
+	return a.routeControl(cmd, actor)
+}
+
+func (a *controller) routeControl(cmd command, actor string) error {
 	if a.unifiedHost() {
 		return a.desktop.control(cmd, actor)
 	}
@@ -503,6 +553,9 @@ func (a *controller) groupControl(cmd command, actor string) error {
 	}
 	if cmd.expect != nil && (*cmd.expect != (selection{a.target, a.mode, a.revision}) || a.pending != "") {
 		return errors.New("加速设置已变化")
+	}
+	if cmd.onlyIdle && (!a.assist.enabled || !a.mayAssistLocked(a.assist.actor) || !a.assistChanging.Load() || a.openFlows.Load() != 0 || a.filesBusy() || a.pending != "" || a.changing || a.restorePending) {
+		return errAssistBusy
 	}
 	if actor != "" {
 		m, ok := a.cfg.Members[actor]
@@ -691,7 +744,7 @@ func (a *controller) forget(id string) error {
 		go p.session.Close()
 	}
 	if a.target == id || a.pending == id {
-		a.fallbackLocked("设备已移除，加速已暂停。")
+		a.receiverLostLocked(id, "设备已移除")
 	}
 	a.eventLocked("设备", "已撤销 "+m.Identity.Name+" 的配对")
 	a.notify()

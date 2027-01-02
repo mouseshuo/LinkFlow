@@ -19,13 +19,16 @@ import (
 )
 
 type wire struct {
-	FileTrial                              uint64 `json:",omitempty"`
-	AskAddress, Reused                     bool   `json:",omitempty"`
-	PublicIP                               string `json:",omitempty"`
-	Exit                                   string `json:",omitempty"`
-	Ack                                    uint64 `json:",omitempty"`
+	Usage                                  *usageMessage   `json:",omitempty"`
+	Receiver                               *receiverReport `json:",omitempty"`
+	FileTrial                              uint64          `json:",omitempty"`
+	AskAddress, Reused                     bool            `json:",omitempty"`
+	PublicIP                               string          `json:",omitempty"`
+	Exit                                   string          `json:",omitempty"`
+	Ack                                    uint64          `json:",omitempty"`
 	Settling, Gateway                      bool
 	LAN                                    []string `json:",omitempty"`
+	UsageSkip                              []string `json:",omitempty"`
 	SkipAck                                string   `json:",omitempty"`
 	Framed                                 bool     `json:",omitempty"`
 	IsClassic                              bool
@@ -389,6 +392,11 @@ func (a *controller) handshake(l net.Listener, c *tls.Conn) {
 	}
 	owned = true
 	p := &peer{id: v.Who, session: sess, manage: m.Manage, seen: time.Now()}
+	if addr, ok := c.RemoteAddr().(*net.TCPAddr); ok && !m.Mobile {
+		if ip := addr.AddrPort().Addr().Unmap(); ip.Is4() && ip.IsPrivate() {
+			p.directLAN = ip.String()
+		}
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	current, valid := a.cfg.Members[v.Who.ID]
@@ -509,6 +517,7 @@ func (a *controller) leave() error {
 	a.detachFlowsLocked()
 	a.sharing.reset(a.ctx)
 	a.gatewaySkip = nil
+	a.usageSkip = nil
 	a.parentStatus = snapshot{}
 	a.mode = "off"
 	a.target = cfg.Local.ID
@@ -572,7 +581,7 @@ func (a *controller) serveStreams(p *peer, upstream bool) {
 			delete(a.peers, p.id.ID)
 			a.eventLocked("设备", p.id.Name+" 已离线")
 			if a.target == p.id.ID || a.pending == p.id.ID || p.lease && a.mode != "off" {
-				a.fallbackLocked("接收端已离线，加速已暂停。")
+				a.receiverLostLocked(p.id.ID, "接收端已离线")
 				a.notify()
 			}
 		}
@@ -603,7 +612,7 @@ func (a *controller) stream(p *peer, s *yamux.Stream, fromHub bool, budget chan 
 	if err != nil {
 		return
 	}
-	if req.Kind == "open" || req.Kind == "egress" {
+	if req.Kind == "open" || req.Kind == "egress" || req.Kind == "hold" {
 		select {
 		case a.slots <- struct{}{}:
 			<-budget
@@ -628,6 +637,13 @@ func (a *controller) stream(p *peer, s *yamux.Stream, fromHub bool, budget chan 
 		return
 	}
 	switch req.Kind {
+	case "hold":
+		scope, allowed := a.admitHoldLocked(p, req.Ack)
+		a.mu.Unlock()
+		if allowed {
+			a.serveHold(s, scope)
+		}
+		return
 	case "leave":
 		cfg := a.cfg.copy()
 		delete(cfg.Members, p.id.ID)
@@ -639,7 +655,7 @@ func (a *controller) stream(p *peer, s *yamux.Stream, fromHub bool, budget chan 
 		a.maintainMobileLocked()
 		delete(a.peers, p.id.ID)
 		if a.target == p.id.ID || a.pending == p.id.ID || p.lease && a.mode != "off" {
-			a.fallbackLocked("接收端已退出设备组，加速已暂停。")
+			a.receiverLostLocked(p.id.ID, "接收端已退出设备组")
 		}
 		a.eventLocked("设备", p.id.Name+" 已退出设备组。")
 		a.mu.Unlock()
@@ -647,6 +663,10 @@ func (a *controller) stream(p *peer, s *yamux.Stream, fromHub bool, budget chan 
 		_ = frame(s, wire{OK: true})
 		go p.session.Close()
 	case "status":
+		if req.Usage != nil && req.Usage.Load.Gateway != req.Gateway {
+			req.Usage = nil
+		}
+		a.receiveUsageLocked(p, req.Usage)
 		p.share = req.Share
 		p.ready = req.Ready
 		p.active = req.Active
@@ -680,18 +700,20 @@ func (a *controller) stream(p *peer, s *yamux.Stream, fromHub bool, budget chan 
 			a.notify()
 		}
 		if (a.pending == p.id.ID || a.target == p.id.ID) && !p.ready {
-			a.fallbackLocked(p.id.Name + " 接入失败，加速已暂停。")
+			a.receiverLostLocked(p.id.ID, p.id.Name+" 接入失败")
 			a.notify()
 		}
+		a.setReceiverReportLocked(p, req.Receiver)
 		want := (a.pending == p.id.ID || a.target == p.id.ID) && a.mode == "pool" && !a.quitting && a.releasedLocked(p.id.ID)
 		if want {
 			p.lease, p.releasing = true, false
 		} else if p.lease {
 			p.releasing = true
 		}
-		var skip []string
-		if want && p.gateway {
+		var skip, usageSkip []string
+		if (want || a.assist.enabled) && p.gateway {
 			skip = a.gatewayListLocked()
+			usageSkip = a.gatewayUsageSkipLocked(time.Now())
 		}
 		snap := a.snapshotLocked()
 		snap.Listen = ""
@@ -718,7 +740,7 @@ func (a *controller) stream(p *peer, s *yamux.Stream, fromHub bool, budget chan 
 			snap.Issue = ""
 		}
 		a.mu.Unlock()
-		_ = frame(s, wire{OK: true, State: &snap, Want: want, LAN: skip})
+		_ = frame(s, wire{OK: true, State: &snap, Want: want, LAN: skip, UsageSkip: usageSkip})
 	case "control":
 		allow := p.manage && req.Cmd != nil
 		a.mu.Unlock()
@@ -769,6 +791,11 @@ func (a *controller) syncMember(p *peer) bool {
 	body.Ack = a.parentStatus.Revision
 	body.Settling = a.changing || a.restorePending
 	body.Gateway = a.cfg.Backend == "router"
+	body.Receiver = a.receiverReportLocked()
+	sampledAt := a.localUsage.at
+	if v := a.parentStatus.Assist; v != nil && v.Mode == "auto" && a.localUsage.session == v.Generation && a.localUsage.fresh(time.Now()) {
+		body.Usage = &usageMessage{Generation: v.Generation, Load: a.localUsage.load}
+	}
 	body.SkipAck = a.gatewayAck
 	last := a.parentSeen
 	if last.IsZero() {
@@ -779,6 +806,9 @@ func (a *controller) syncMember(p *peer) bool {
 		body.LAN = localLAN()
 	}
 	start := time.Now()
+	if body.Usage != nil {
+		body.Usage.AgeMS = start.Sub(sampledAt).Milliseconds()
+	}
 	expires := last.Add(12 * time.Second)
 	if !start.Before(expires) {
 		p.session.Close()
@@ -814,8 +844,23 @@ func (a *controller) syncMember(p *peer) bool {
 	a.parentStatus = *resp.State
 	a.parentSeen = time.Now()
 	a.gatewaySkip = resp.LAN
+	a.usageSkip = validLAN(resp.UsageSkip)
 	return resp.Want
 }
+func (a *controller) expireReceiverLocked(now time.Time) {
+	if a.pending != "" && now.After(a.until) {
+		a.receiverLostLocked(a.pending, "目标设备接入超时")
+	}
+	for id, p := range a.peers {
+		if now.Sub(p.seen) > 12*time.Second {
+			if a.target == id || a.pending == id {
+				a.receiverLostLocked(id, "目标设备无响应")
+			}
+			go p.session.Close()
+		}
+	}
+}
+
 func (a *controller) watch() {
 	tick := time.NewTicker(1750 * time.Millisecond)
 	defer tick.Stop()
@@ -854,17 +899,7 @@ func (a *controller) watch() {
 				retryListen = now.Add(listenDelay)
 			}
 		}
-		if a.pending != "" && now.After(a.until) {
-			a.fallbackLocked("目标设备接入超时，加速已暂停。")
-		}
-		for id, p := range a.peers {
-			if now.Sub(p.seen) > 12*time.Second {
-				if a.target == id || a.pending == id {
-					a.fallbackLocked("目标设备无响应，加速已暂停。")
-				}
-				go p.session.Close()
-			}
-		}
+		a.expireReceiverLocked(now)
 		parent, peerConn, local, applied := a.cfg.Parent, a.parent, a.cfg.Local, a.applied
 		want := a.mode != "off" && a.target == local.ID && a.pending == ""
 		a.mu.Unlock()

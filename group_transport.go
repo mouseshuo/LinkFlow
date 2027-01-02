@@ -7,8 +7,8 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/netip"
@@ -44,7 +44,11 @@ func (d *desktopSystem) renewPool() {
 	if !sys.Online || sys.Mode != "pool" || sys.Pending != "" || sys.Target != sys.HostID {
 		a.mu.Lock()
 		if a.mode == "pool" {
-			a.fallbackLocked("主机调度已变化，已收回设备接入")
+			if !sys.Online && a.assist.enabled {
+				a.receiverLostLocked(a.target, "主机调度暂时离线")
+			} else {
+				a.fallbackLocked("主机调度已变化，已收回设备接入")
+			}
 			a.notify()
 		}
 		a.mu.Unlock()
@@ -52,28 +56,20 @@ func (d *desktopSystem) renewPool() {
 	if !sys.Online || sys.Mode != "pool" {
 		return
 	}
-	base := 0
-	for _, l := range sys.Lanes {
-		if l.Available {
-			base++
-		}
-	}
 	a.mu.Lock()
 	count := len(d.sharedLocked())
 	lend := a.mode == "pool" && a.target != a.cfg.Local.ID && a.pending == ""
+	lease, auto := d.leaseLocked(sys, count, lend)
 	a.mu.Unlock()
-	flag := 0
-	if lend {
-		flag = 1
-	}
 	ctx, cancel := context.WithTimeout(a.ctx, 2500*time.Millisecond)
 	defer cancel()
-	socket, err := d.poolSocket(ctx, fmt.Sprintf("group|%d|%s|%d|%d|%d", p.listener.Addr().(*net.TCPAddr).Port, p.secret, count, max(1, base), flag))
+	socket, err := d.poolSocket(ctx, lease)
 	if err == nil {
 		defer socket.Close()
 		var response [3]byte
 		_, readErr := io.ReadFull(socket, response[:])
 		if readErr == nil && string(response[:]) == "ok\n" {
+			p.accepted, p.assistLease = p.serial, auto
 			p.mu.Lock()
 			p.refreshed = time.Now()
 			p.lending = lend
@@ -92,7 +88,11 @@ func (d *desktopSystem) renewPool() {
 	}
 	if lend && !p.ready(false) {
 		a.mu.Lock()
-		a.fallbackLocked("系统调度连接中断，已切回主机")
+		if a.assist.enabled {
+			a.receiverLostLocked(a.target, "系统调度连接中断")
+		} else {
+			a.fallbackLocked("系统调度连接中断，已切回主机")
+		}
 		a.notify()
 		a.mu.Unlock()
 	}
@@ -149,19 +149,34 @@ func (p *groupPool) ensureReady(ctx context.Context, lend bool, renew func()) er
 		return nil
 	}
 	done := p.renewing
+	if lend {
+		p.renewLend = true
+	}
 	if done == nil {
 		done = make(chan struct{})
 		p.renewing = done
 		go func() {
 			p.changes.Lock()
-			if !p.ready(lend) {
+			p.mu.Lock()
+			required := p.renewLend
+			ready := p.readyLocked(required)
+			p.mu.Unlock()
+			if !ready {
 				renew()
 			}
-			p.changes.Unlock()
 			p.mu.Lock()
+			// A member can join a weaker file renewal after it starts.
+			// Only retry a confirmed base lease that lacks lending.
+			if p.renewLend && !required && p.readyLocked(false) && !p.lending {
+				p.mu.Unlock()
+				renew()
+				p.mu.Lock()
+			}
+			p.renewLend = false
 			p.renewing = nil
 			close(done)
 			p.mu.Unlock()
+			p.changes.Unlock()
 		}()
 	}
 	p.mu.Unlock()
@@ -211,7 +226,15 @@ func (d *desktopSystem) openPoolStream(ctx context.Context, dest string, file *t
 	if err := d.pool.ensureReady(ctx, file == nil, d.renewPool); err != nil {
 		return nil, err
 	}
-	op := "group-open|" + d.pool.secret + "|" + ip + "|" + port
+	prefix := "group-open"
+	var sys snapshot
+	if file == nil {
+		sys = d.engine.state()
+		if sys.nativeReceipt {
+			prefix = "group-open-v2"
+		}
+	}
+	op := prefix + "|" + d.pool.secret + "|" + ip + "|" + port
 	if file != nil {
 		op = "group-file|" + d.pool.secret + "|" + ip + "|" + port + "|" + file.s.id + "|" + file.row.ID
 	}
@@ -224,8 +247,51 @@ func (d *desktopSystem) openPoolStream(ctx context.Context, dest string, file *t
 		socket.Close()
 		return nil, errors.New("系统出口连接失败")
 	}
+	lane := "system"
+	if sys.nativeReceipt {
+		var proof [17]byte
+		if _, err := io.ReadFull(socket, proof[:]); err != nil {
+			socket.Close()
+			return nil, errors.New("出口回执不完整")
+		}
+		lane = d.pool.receiptLane(sys, proof)
+	}
 	socket.SetDeadline(time.Time{})
-	return &assignedConn{Conn: socket, laneID: "system", address: addressInfo{ip: ip}}, nil
+	return &assignedConn{Conn: socket, laneID: lane, address: addressInfo{ip: ip}}, nil
+}
+
+// The extra bytes are negotiated on the loopback controller connection.
+// A service ordinal refers to the dashboard's stable lane order. A shared
+// connection must match the digest of a live, authenticated callback.
+func (p *groupPool) receiptLane(sys snapshot, proof [17]byte) string {
+	if n := int(proof[0]); n == 255 {
+		p.mu.Lock()
+		id := p.receipts[hex.EncodeToString(proof[1:])]
+		p.mu.Unlock()
+		if id != "" && classicID.MatchString(id) {
+			return id
+		}
+	} else if n > 0 && n <= len(sys.Lanes) {
+		id := sys.Lanes[n-1].ID
+		if classicID.MatchString(id) && len(id)+len("system-") <= 40 {
+			return "system-" + id
+		}
+	}
+	return "system"
+}
+
+func (p *groupPool) registerReceipt(key, id string) func() {
+	p.mu.Lock()
+	if p.receipts == nil {
+		p.receipts = make(map[string]string)
+	}
+	if _, duplicate := p.receipts[key]; duplicate {
+		p.receipts[key] = ""
+	} else {
+		p.receipts[key] = id
+	}
+	p.mu.Unlock()
+	return func() { p.mu.Lock(); delete(p.receipts, key); p.mu.Unlock() }
 }
 
 func poolMAC(key string, parts ...[]byte) []byte {
@@ -322,6 +388,9 @@ func (d *desktopSystem) serveExit(c net.Conn) {
 		downloads:    &d.engine.download, name: e.name,
 	}
 	defer stream.Close()
+	if sys.nativeReceipt {
+		defer d.pool.registerReceipt(bridgeID(challenge[:32]), e.key)()
+	}
 	if _, err = c.Write([]byte{1}); err != nil {
 		if x != nil {
 			x.row.Cause = "confirm-write"

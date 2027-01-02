@@ -93,6 +93,7 @@ func (m *transferManager) jobStatus(id string) (transferView, bool) {
 }
 
 type downloadRequest struct {
+	releaseHold   func()
 	trace         *traceSession
 	totals        *transferTotals
 	job           string
@@ -212,7 +213,8 @@ func (a *controller) fileClient() *http.Client {
 	}}
 }
 func canDownload(s snapshot) bool {
-	if s.ControlOnly || !s.Online || s.Busy || s.Issue != "" || s.Pending != "" || s.Mode != "pool" || s.Target != s.LocalID || !s.Enabled {
+	if s.ControlOnly || !s.Online || s.Busy || s.Issue != "" || s.Pending != "" || s.Mode != "pool" || s.Target != s.LocalID || !s.Enabled ||
+		s.Assist != nil && s.Assist.Phase == "switching" {
 		return false
 	}
 	dev := slices.ContainsFunc(s.Devices, func(d device) bool { return d.ID == s.LocalID && d.Online && d.Ready && d.Active })
@@ -260,8 +262,31 @@ func (a *controller) requestDownload(q downloadRequest) error {
 		}
 		q.browser.configure(client)
 	}
+	var heldScope context.Context
+	var handedOff bool
+	if s.Profile == "member" && !s.ControlOnly && s.Assist != nil && s.Assist.Hold {
+		a.mu.Lock()
+		p := a.parent
+		heldScope = a.forward.ctx
+		a.mu.Unlock()
+		if p == nil {
+			return errAssistBusy
+		}
+		q.releaseHold, err = a.receiverHolds.acquire(a.ctx, heldScope, p.session, s.Revision)
+		if err != nil {
+			return errAssistBusy
+		}
+		defer func() {
+			if !handedOff {
+				q.releaseHold()
+			}
+		}()
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if heldScope != nil && (a.forward.ctx != heldScope || heldScope.Err() != nil) {
+		return errAssistBusy
+	}
 	if now := a.snapshotLocked(); !a.solo && ((!canDownload(now) && !systemReady(now, system)) || a.quitting) {
 		return errors.New("当前线路或加速设备已经变化，请确认后重试")
 	}
@@ -280,12 +305,17 @@ func (a *controller) requestDownload(q downloadRequest) error {
 		}
 		q.totals.system = true
 	}
-	return a.startFile(q, u.String(), dir, client)
+	err = a.startFile(q, u.String(), dir, client)
+	handedOff = err == nil
+	return err
 }
 func (a *controller) startFile(req downloadRequest, url, dir string, client *http.Client) error {
 	m := &a.download
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if a.fileHandoff() || a.traceHost != nil && a.traceHost.group.fileHandoff() {
+		return errors.New("正在确认新的接收设备，请稍后再试")
+	}
 	if a.ctx.Err() != nil || m.job.Running {
 		return errors.New("已有文件正在下载")
 	}
@@ -322,6 +352,9 @@ var (
 )
 
 func (m *transferManager) run(ctx context.Context, cancel context.CancelCauseFunc, client *http.Client, f *os.File, dst, src string, req downloadRequest) {
+	if req.releaseHold != nil {
+		defer req.releaseHold()
+	}
 	workers := req.Workers
 	defer cancel(nil)
 	defer client.CloseIdleConnections()

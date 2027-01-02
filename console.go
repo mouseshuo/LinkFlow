@@ -263,6 +263,7 @@ func (u *localUI) handle(w http.ResponseWriter, r *http.Request) {
 		s.Solo = ctrl.solo
 		s.Version = version
 		s.LANListen = ""
+		s.InvitationActive, s.InvitationUntilMS = nil, 0
 		s.MobileSupported, s.MobileOpen, s.MobilePaired, s.MobilePaused = false, false, false, false
 		// Never trust presentation flags supplied by a remote peer.
 		s.SystemView, s.HasSystem, s.Tools = system, u.ctrl.desktop != nil, nil
@@ -277,6 +278,11 @@ func (u *localUI) handle(w http.ResponseWriter, r *http.Request) {
 		if s.LocalHost {
 			ctrl.mu.Lock()
 			s.SavedListen = ctrl.cfg.Listen
+			active := ctrl.invitation.Digest != "" && time.Now().Before(ctrl.invitation.Expiry)
+			s.InvitationActive = &active
+			if active {
+				s.InvitationUntilMS = ctrl.invitation.Expiry.UnixMilli()
+			}
 			if !system && ctrl.cfg.Listen != "" && ctrl.cfg.Parent == nil && ctrl.mobile.start != nil {
 				s.MobileSupported = true
 				s.MobileOpen = ctrl.mobile.entry != nil

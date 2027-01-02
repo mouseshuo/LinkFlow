@@ -6,6 +6,7 @@ import (
 	"io"
 	"math"
 	"net"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -299,6 +300,14 @@ func (a *controller) exitsLocked(display bool) []exit {
 			result = append(result, entry)
 		}
 	}
+	if a.assist.enabled && !display {
+		now := time.Now()
+		for i := range result {
+			if !a.canHelpLocked(result[i].owner, a.target, now) {
+				result[i].available = false
+			}
+		}
+	}
 	return a.guardExitsLocked(result)
 }
 
@@ -420,13 +429,24 @@ func guardedDial(sess *yamux.Session, kind, dest, guard string, plan ipPlan) (ne
 	}
 	return stream, nil
 }
-func (a *controller) route(ctx context.Context, addr, owner string) (net.Conn, error) {
+func (a *controller) route(ctx context.Context, addr, owner string) (result net.Conn, resultErr error) {
 	a.mu.Lock()
 	if a.mode == "off" || a.target != owner || a.pending != "" || a.quitting {
 		a.mu.Unlock()
 		return nil, errors.New("目标已切换")
 	}
+	if a.assistChanging.Load() {
+		a.mu.Unlock()
+		return nil, errAssistBusy
+	}
 	scope := a.forward.ctx
+	a.openFlows.Add(1)
+	release := sync.OnceFunc(func() { a.openFlows.Add(-1) })
+	defer func() {
+		if result == nil {
+			release()
+		}
+	}()
 	if a.unifiedHost() {
 		d := a.desktop
 		a.mu.Unlock()
@@ -434,7 +454,7 @@ func (a *controller) route(ctx context.Context, addr, owner string) (net.Conn, e
 		if err != nil {
 			return nil, err
 		}
-		return authorizeStream(scope, c)
+		return authorizeCounted(scope, c, release)
 	}
 	opts := a.exitsLocked(false)
 	adaptive := a.cfg.Adaptive
@@ -451,12 +471,22 @@ func (a *controller) route(ctx context.Context, addr, owner string) (net.Conn, e
 			parent = traceID()
 		}
 	}
-	for len(tried) < min(8, len(opts)) {
+	for len(tried) < 8 {
 		if err := scope.Err(); err != nil {
 			return nil, err
 		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		if len(tried) != 0 {
+			// A failed dial can outlive an idle grant or a sharing session.
+			// Never retry using the original snapshot of eligible providers.
+			a.mu.Lock()
+			opts = a.exitsLocked(false)
+			a.mu.Unlock()
+			if !slices.ContainsFunc(opts, func(e exit) bool { return e.available && !tried[e.key] }) {
+				break
+			}
 		}
 		x := session.begin("wire", parent, addr)
 		e, m := a.pool.reserveFor(opts, tried, adaptive, key, plan.trial, x)
@@ -483,35 +513,71 @@ func (a *controller) route(ctx context.Context, addr, owner string) (net.Conn, e
 		a.pool.outcome(m, key, plan.trial, err)
 		if err == nil {
 			a.load.Active.Add(1)
-			return authorizeStream(scope, &measuredConn{Conn: conn, total: a.load, lane: m, laneID: e.key, trace: x})
+			return authorizeCounted(scope, &measuredConn{Conn: conn, total: a.load, lane: m, laneID: e.key, trace: x}, release)
 		}
 	}
 	return nil, errors.New("所有可用出口都未能连接")
 }
-func (a *controller) open(ctx context.Context, addr string) (net.Conn, error) {
+func (a *controller) open(ctx context.Context, addr string) (out net.Conn, err error) {
 	if !validWeb(addr) {
 		return nil, errors.New("仅支持公网 HTTP 和 HTTPS 目标")
 	}
+	defer func() {
+		if err == nil && out != nil {
+			a.recentWeb.Store(time.Now().Add(12 * time.Second).UnixMilli())
+		}
+	}()
 	a.mu.Lock()
 	memberMode := a.cfg.Parent != nil
 	p := a.parent
+	rev := a.parentStatus.Revision
 	active := a.applied
 	local := a.cfg.Local.ID
 	target, mode, waiting := a.target, a.mode, a.pending
 	domains := a.cfg.Domains
+	var ownEligible, ownFirst bool
 	if memberMode {
 		active = active && p != nil && a.memberWant && time.Since(a.parentSeen) < 12*time.Second && a.parentStatus.Target == local && a.parentStatus.Mode == "pool" && a.parentStatus.Pending == ""
+		if active {
+			ownEligible, ownFirst = a.receiverTurnLocked()
+		}
 	}
 	scope := a.forward.ctx
 	a.mu.Unlock()
 	if memberMode && active {
+		var ownErr error
+		if ownFirst {
+			var direct net.Conn
+			direct, ownErr = a.ownReceiverSocket(ctx, scope, p, rev, addr, local)
+			if ownErr == nil || ctx.Err() != nil || scope.Err() != nil {
+				return direct, ownErr
+			}
+		}
 		if c, err := guardedDial(p.session, "open", addr, "", planFor(ctx, addr)); err == nil {
 			return authorizeStream(scope, c)
 		}
 		// No client bytes have been forwarded at this point.
+		if ownErr != nil {
+			if errors.Is(ownErr, errAssistBusy) {
+				return a.dialExit(ctx, addr, "")
+			}
+			return nil, ownErr
+		}
+		if ownEligible {
+			c, err := a.ownReceiverSocket(ctx, scope, p, rev, addr, local)
+			if !errors.Is(err, errAssistBusy) {
+				return c, err
+			}
+		}
 	}
 	if !memberMode && active && mode != "off" && target == local && waiting == "" && (mode != "rules" || matchDomain(addr, domains)) {
-		return a.route(ctx, addr, local)
+		c, err := a.route(ctx, addr, local)
+		if !errors.Is(err, errAssistBusy) {
+			return c, err
+		}
+		// No socket was handed to a client. During a conditional handoff
+		// a new local connection may still use the original network.
+		return a.dialExit(ctx, addr, "")
 	}
 	return a.dial(ctx, addr, "")
 }
@@ -535,7 +601,7 @@ func (a *controller) exchange(s *yamux.Stream, req wire, egress bool, owner stri
 		}
 		out, err = a.dialExit(ctx, addr, "")
 		if err == nil {
-			out, err = authorizeStream(scope, out)
+			out, err = authorizeStream(scope, &forwardMeter{Conn: out, owner: a})
 		}
 	} else {
 		out, err = a.route(ctx, addr, owner)

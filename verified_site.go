@@ -165,6 +165,8 @@ func fileAddress(c net.Conn) addressInfo {
 		switch t := c.(type) {
 		case *authorizedConn:
 			c = t.Conn
+		case *forwardMeter:
+			c = t.Conn
 		case *tls.Conn:
 			c = t.NetConn()
 		case *measuredConn:

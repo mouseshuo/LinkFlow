@@ -12,18 +12,24 @@ import (
 // The mapping lives in the desktop's private binding. A display name can
 // never claim another machine's identity, controls or bandwidth.
 type groupPool struct {
-	next      command
-	actor     string
-	until     time.Time
-	ids       map[string]string
-	changes   sync.Mutex
-	wake      chan struct{}
-	listener  net.Listener
-	secret    string
-	mu        sync.Mutex
-	renewing  chan struct{}
-	refreshed time.Time
-	lending   bool
+	next        command
+	actor       string
+	until       time.Time
+	ids         map[string]string
+	changes     sync.Mutex
+	wake        chan struct{}
+	listener    net.Listener
+	secret      string
+	mu          sync.Mutex
+	renewing    chan struct{}
+	renewLend   bool
+	serial      uint64 // serializes versioned lease changes under changes
+	accepted    uint64
+	assistLease bool
+	gatewayKey  string            // protected by the group controller mutex
+	receipts    map[string]string // live callback digest to authenticated member lane, under mu
+	refreshed   time.Time
+	lending     bool
 }
 
 func (d *desktopSystem) enableGroup(opts desktopBinding) error {
@@ -86,6 +92,15 @@ func (p *groupPool) mapped(id string) bool {
 func (d *desktopSystem) combine(s, sys snapshot) snapshot {
 	p := d.pool
 	s.Unified = true
+	s.nativeAssist = sys.nativeAssist
+	s.nativeFallback = sys.nativeFallback
+	s.nativeRev, s.nativeSkip = sys.nativeRev, sys.nativeSkip
+	if len(sys.nativeLoad) > 0 {
+		s.nativeLoad = make(map[string]deviceReading, len(sys.nativeLoad))
+		for k, v := range sys.nativeLoad {
+			s.nativeLoad[p.id(k)] = v
+		}
+	}
 	extra := s.Devices
 	s.Devices = nil
 	s.Lanes = append([]laneView(nil), sys.Lanes...)
@@ -133,6 +148,10 @@ func (d *desktopSystem) combine(s, sys snapshot) snapshot {
 	s.Busy = s.Busy || sys.Busy || p.next.ID != ""
 	remote := s.Mode == "pool" && (s.Pending != "" || s.Target != s.HostID)
 	if remote && sys.Online && sys.Target == sys.HostID && sys.Mode == "pool" && sys.Pending == "" {
+		if v := d.group.peers[s.Target]; v != nil && s.Pending == "" && v.share && v.active && v.ready && v.receiver != nil && time.Since(v.seen) < 9*time.Second {
+			s.Lanes = append(s.Lanes, *v.receiver)
+			s.Connections += v.receiver.Active
+		}
 		for i := range s.Devices {
 			if s.Devices[i].SystemDevice {
 				s.Devices[i].Active = false
@@ -170,8 +189,20 @@ func (d *desktopSystem) combine(s, sys snapshot) snapshot {
 func (d *desktopSystem) sharedLocked() []exit {
 	a := d.group
 	var out []exit
+	sys := d.engine.state()
+	gateway := gatewayReceiver(sys)
+	if gateway && !d.gatewayVerifiedLocked(sys) {
+		return nil
+	}
 	for _, e := range a.exitsLocked(false) {
 		if e.peer != nil && e.available && !d.pool.mapped(e.owner) && e.owner != a.target && e.owner != a.pending {
+			if gateway {
+				p := a.peers[e.owner]
+				if p == nil || len(p.lan) == 0 {
+					continue
+				}
+				e.guard = lanKey(p.lan)
+			}
 			out = append(out, e)
 		}
 	}

@@ -32,6 +32,11 @@ type classicClient struct {
 	changes            sync.Mutex
 }
 type classicDashboard struct {
+	ExitReceiptVersion             int
+	AssistVersion                  int
+	AssistRevision                 uint64
+	AssistFallbackRevision         uint64
+	GatewayAck                     string
 	Extra                          []string
 	Version, ModeValue             int
 	Connections, Received, Elapsed int64
@@ -48,6 +53,7 @@ type classicDashboard struct {
 	Peers []struct {
 		Key, Stage, Issue string
 		Ready, Installed  bool
+		Usage             *nativeUsage
 	}
 	Events []struct{ At, Kind, Message string }
 }
@@ -147,6 +153,13 @@ func (c *classicClient) dashboard(d classicDashboard, host string) snapshot {
 	mode := []string{"off", "pool", "local", "rules"}[d.ModeValue]
 	s := snapshot{Profile: "classic", Mode: mode, Target: d.Target, Pending: d.Pending, Note: d.Note, Issue: d.Failure, HostID: host,
 		Extra: d.Extra, Online: true, Manage: true, Adaptive: d.Adaptive, Busy: d.Busy, Connections: d.Connections, Rx: d.Received, DownMbps: d.Down, UpMbps: d.Up, Policy: "轮询"}
+	s.nativeAssist = d.AssistVersion == 1
+	s.nativeReceipt = d.ExitReceiptVersion == 1
+	s.nativeRev = d.AssistRevision
+	s.nativeFallback = s.nativeAssist && d.AssistRevision != 0 && d.AssistRevision == d.AssistFallbackRevision
+	if s.nativeAssist {
+		s.nativeSkip = d.GatewayAck
+	}
 	// Physical adapter counters are sampled by the service, independently
 	// of the two-second console poll and the member heartbeat.
 	if d.SourceTicks > 0 {
@@ -163,6 +176,14 @@ func (c *classicClient) dashboard(d classicDashboard, host string) snapshot {
 	for _, p := range d.Peers {
 		if !classicID.MatchString(p.Key) || p.Key == host {
 			continue
+		}
+		if s.nativeAssist && p.Usage != nil {
+			if reading, ok := p.Usage.reading(time.Now()); ok {
+				if s.nativeLoad == nil {
+					s.nativeLoad = make(map[string]deviceReading)
+				}
+				s.nativeLoad[p.Key] = reading
+			}
 		}
 		platform := map[string]string{"router": "OpenWrt", "mac": "macOS", "pad": "Android"}[p.Key]
 		if platform == "" {

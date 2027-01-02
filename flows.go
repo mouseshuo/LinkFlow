@@ -22,6 +22,7 @@ func (f *flowScope) reset(parent context.Context) {
 }
 func (a *controller) detachFlowsLocked() {
 	a.forward.reset(a.ctx)
+	a.receiverTurn = 0
 	if !a.solo {
 		a.download.interrupt(errRouteChanged)
 	}
@@ -30,23 +31,42 @@ func (a *controller) detachFlowsLocked() {
 type authorizedConn struct {
 	net.Conn
 	unsubscribe func() bool
+	release     func()
 }
 
 func (c *authorizedConn) CloseWrite() error { return closeWrite(c.Conn) }
 func (c *authorizedConn) Close() error {
 	c.unsubscribe()
-	return c.Conn.Close()
+	err := c.Conn.Close()
+	if c.release != nil {
+		c.release()
+	}
+	return err
 }
 func authorizeStream(ctx context.Context, c net.Conn) (net.Conn, error) {
+	return authorizeCounted(ctx, c, nil)
+}
+func authorizeCounted(ctx context.Context, c net.Conn, release func()) (net.Conn, error) {
 	if ctx == nil || ctx.Err() != nil {
 		c.Close()
+		if release != nil {
+			release()
+		}
 		return nil, errors.New("已结束这次共享")
 	}
 	stop := context.AfterFunc(ctx, func() {
+		// A deadline is only how we wake an outstanding read. Preserve the
+		// initiating cancellation before the transport reports a timeout.
+		if m, ok := c.(*measuredConn); ok && m.trace != nil {
+			m.trace.ended(ctx.Err())
+		}
 		c.SetDeadline(time.Now())
 		c.Close()
+		if release != nil {
+			release()
+		}
 	})
-	return &authorizedConn{c, stop}, nil
+	return &authorizedConn{Conn: c, unsubscribe: stop, release: release}, nil
 }
 
 // Stop the local redirector before acknowledging a user-initiated quit.

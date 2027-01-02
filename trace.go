@@ -360,6 +360,9 @@ func (x *traceSpan) dial(at time.Time, err error) {
 
 func (x *traceSpan) ended(err error) {
 	if err != nil {
+		if x.closeUS.Load() != 0 && (errors.Is(err, net.ErrClosed) || errors.Is(err, io.ErrClosedPipe)) {
+			return
+		}
 		reason := traceEnd(err)
 		x.end.CompareAndSwap(nil, &reason)
 	}
