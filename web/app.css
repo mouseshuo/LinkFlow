@@ -847,11 +847,16 @@ header .iconbtn {
 }
 .numbers {
   display: grid;
-  grid-template-columns: 1.18fr 1.18fr 0.82fr;
+  grid-template-columns: 1.15fr 1.15fr .85fr;
   gap: 12px;
   margin-top: 14px;
-  margin-bottom: 6px;
+  margin-bottom: 14px;
 }
+.numbers > div + div {
+  padding-left: clamp(10px, 1.8vw, 26px);
+  border-left: 1px solid var(--border);
+}
+.numbers small { display:flex; align-items:center; gap:6px; color:var(--muted); }
 .numbers strong {
   display: block;
   font-size: clamp(23px, 2vw, 30px);
@@ -881,35 +886,43 @@ header .iconbtn {
 }
 #plot text {
   fill: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 .cursor {
-  height: 78%;
   width: 1px;
   position: absolute;
-  top: 6%;
-  background: var(--muted);
+  top: 12px;
+  border-left: 1px dashed var(--light);
   pointer-events: none;
 }
+.cursor > i {
+  position: absolute;
+  transform: translate(-55%, -50%);
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1.5px solid var(--panel);
+  background: var(--accent);
+}
+.cursor .tx-mark { background: var(--teal); }
 .cursor div {
   position: absolute;
-  left: 9px;
-  top: 4%;
-  font-size: 11px;
+  top: 3px;
+  z-index: 1;
+  font-size: 11.5px;
   background: var(--panel);
   border: 1px solid var(--border);
-  line-height: 1.7;
-  box-shadow: var(--shadow);
-  border-radius: 8px;
-  padding: 7px 10px;
-  white-space: pre;
+  line-height: 1.8;
+  box-shadow: 0 4px 18px #1524491e;
+  border-radius: 10px;
+  padding: 8px 12px;
+  white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
-.cursor.right div {
-  left: auto;
-  right: 9px;
-}
+.cursor time { color: var(--muted); }
+.cursor span { display:flex; align-items:center; gap:5px; }
+.cursor b { margin-left:auto; padding-left:9px; font-weight:600; }
 .lanes {
   display: flex;
   flex-direction: column;

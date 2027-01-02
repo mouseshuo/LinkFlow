@@ -217,11 +217,20 @@ func (a *controller) invite(cmd command) (string, error) {
 	if addr == "" {
 		addr = a.cfg.Listen
 	}
-	if err := a.listenLocked(addr); err != nil {
+	if cmd.LocalNetwork && a.cfg.Listen != "" && addr != a.cfg.Listen {
+		scope, err := currentScope(addr)
+		if err != nil {
+			return "", err
+		}
+		if err := a.listenLANLocked(lanEndpoint{addr, scope}); err != nil {
+			return "", err
+		}
+	} else if err := a.listenLocked(addr); err != nil {
 		return "", err
 	}
 	code := randText(32)
-	a.invitation = invitation{Digest: digest(code), Expiry: time.Now().Add(10 * time.Minute), Manage: cmd.Manage}
+	a.invitation = invitation{Address: addr, Digest: digest(code), Expiry: time.Now().Add(10 * time.Minute), Manage: cmd.Manage}
+	a.syncLANLocked()
 	a.eventLocked("配对", "已创建一次性邀请，10 分钟内有效。")
 	return compactInvite(addr, code, a.cfg.Certificate), nil
 }
@@ -244,6 +253,7 @@ func (a *controller) stopHost() error {
 		a.hub = nil
 	}
 	a.discoveryLocked()
+	a.closeLANLocked()
 	a.invitation = invitation{}
 	a.eventLocked("配对", "已关闭配对入口")
 	return nil
@@ -254,6 +264,9 @@ func (a *controller) acceptPeers(l net.Listener, cfg *tls.Config) {
 		c, err := l.Accept()
 		if err != nil {
 			a.mu.Lock()
+			if a.lan == l {
+				a.closeLANLocked()
+			}
 			if a.hub == l && a.ctx.Err() == nil {
 				l.Close()
 				a.hub = nil
@@ -264,7 +277,10 @@ func (a *controller) acceptPeers(l net.Listener, cfg *tls.Config) {
 			return
 		}
 		ip := c.RemoteAddr().(*net.TCPAddr).AddrPort().Addr().Unmap()
-		if !privateIP(ip) {
+		a.mu.Lock()
+		allowed := a.listenerLocked(l) && (l != a.lan || a.lanBind.Scope.Subnet.Contains(ip))
+		a.mu.Unlock()
+		if !privateIP(ip) || !allowed {
 			c.Close()
 			continue
 		}
@@ -295,21 +311,26 @@ func (a *controller) handshake(l net.Listener, c *tls.Conn) {
 		return
 	}
 	a.mu.Lock()
-	if l != a.hub || a.cfg.Parent != nil || v.Who.ID == a.cfg.Local.ID {
+	if !a.listenerLocked(l) || a.cfg.Parent != nil || v.Who.ID == a.cfg.Local.ID {
 		a.mu.Unlock()
 		return
 	}
 	m, known := a.cfg.Members[v.Who.ID]
 	if v.Kind == "pair" {
 		inv := a.invitation
-		if known || time.Now().After(inv.Expiry) || !equalKey(inv.Digest, digest(v.Key)) || len(a.cfg.Members) >= deviceLimit {
+		if known || inv.Address != l.Addr().String() || !time.Now().Before(inv.Expiry) || !equalKey(inv.Digest, digest(v.Key)) || len(a.cfg.Members) >= deviceLimit {
 			a.mu.Unlock()
 			_ = frame(c, wire{Error: "邀请已过期、已使用或该设备已配对"})
 			return
 		}
 		secret := randText(32)
 		cfg := a.cfg.copy()
-		cfg.Members[v.Who.ID] = member{Identity: v.Who, Digest: digest(secret), Manage: inv.Manage}
+		newMember := member{Identity: v.Who, Digest: digest(secret), Manage: inv.Manage}
+		if l == a.lan {
+			endpoint := a.lanBind
+			newMember.LAN = &endpoint
+		}
+		cfg.Members[v.Who.ID] = newMember
 		if a.updateLocked(cfg) != nil {
 			a.mu.Unlock()
 			return
@@ -320,7 +341,7 @@ func (a *controller) handshake(l net.Listener, c *tls.Conn) {
 		_ = frame(c, wire{OK: true, Key: secret, Who: cfg.Local, Manage: inv.Manage, IsClassic: a.legacy != nil})
 		return
 	}
-	if !known || !equalKey(m.Digest, digest(v.Key)) || v.Kind != "attach" {
+	if !known || (l == a.lan && (m.LAN == nil || *m.LAN != a.lanBind)) || !equalKey(m.Digest, digest(v.Key)) || v.Kind != "attach" {
 		a.mu.Unlock()
 		return
 	}
@@ -339,7 +360,7 @@ func (a *controller) handshake(l net.Listener, c *tls.Conn) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	current, valid := a.cfg.Members[v.Who.ID]
-	if !valid || current.Digest != m.Digest || l != a.hub || a.ctx.Err() != nil {
+	if !valid || current.Digest != m.Digest || !a.listenerLocked(l) || a.ctx.Err() != nil {
 		go sess.Close()
 		return
 	}
@@ -572,6 +593,7 @@ func (a *controller) stream(p *peer, s *yamux.Stream, fromHub bool, budget chan 
 			a.mu.Unlock()
 			return
 		}
+		a.syncLANLocked()
 		delete(a.peers, p.id.ID)
 		if a.target == p.id.ID || a.pending == p.id.ID || p.lease && a.mode != "off" {
 			a.fallbackLocked("接收端已退出设备组，加速已暂停。")
@@ -739,7 +761,7 @@ func (a *controller) watch() {
 	defer tick.Stop()
 	var next time.Time
 	var attempts int
-	var retryListen time.Time
+	var retryListen, checkLAN time.Time
 	var listenDelay time.Duration
 	for {
 		a.mu.Lock()
@@ -748,6 +770,10 @@ func (a *controller) watch() {
 			return
 		}
 		now := time.Now()
+		if !now.Before(checkLAN) {
+			a.syncLANLocked()
+			checkLAN = now.Add(4 * time.Second)
+		}
 		if a.hub != nil && (listenDelay != 0 || !now.Before(retryListen)) {
 			a.checkListenerLocked()
 			retryListen = now.Add(4 * time.Second)

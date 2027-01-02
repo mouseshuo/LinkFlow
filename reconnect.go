@@ -115,6 +115,9 @@ func (a *controller) rebindHost(addr string) error {
 	if a.cfg.Listen == "" || a.cfg.Parent != nil {
 		return errors.New("请先在主机上创建配对邀请")
 	}
+	if lan := a.savedLANLocked(); lan != nil && lan.Address == addr {
+		return errors.New("此地址已用作局域网入口，请保留原主机地址")
+	}
 	if err := a.bindHostLocked(addr, listenScope{}); err != nil {
 		return err
 	}

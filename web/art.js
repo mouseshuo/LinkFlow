@@ -1,6 +1,8 @@
 "use strict";
 // All artwork is local SVG. No remote icons, fonts or telemetry.
 const strokePaths = {
+  sync: "M20 4v6h-6M4 20v-6h6M20 10a8 8 0 0 0-14-3M4 14a8 8 0 0 0 14 3",
+  sparkles: "m10 4 2.4 6.6L19 13l-6.6 2.4L10 22l-2.4-6.6L1 13l6.6-2.4ZM19 2v6m-3-3h6",
   home: "M3 4h7v7H3zM14 4h7v4h-7zM3 15h7v5H3zM14 12h7v8h-7z",
   rules:
     "M5 4h7a3 3 0 0 1 3 3v2M5 20h7a3 3 0 0 0 3-3V9m0 0-3 3m3-3 3 3M2 4a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0M2 20a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0M15 9h6",

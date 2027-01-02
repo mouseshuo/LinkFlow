@@ -36,16 +36,28 @@ function option(op, ico, title, sub, val = "", disabled = false) {
 }
 function suitableAddresses() {
   const rank = (x) => {
-    if (/^(?:wlan|wi-?fi|en0|eth0|br-lan|无线|以太网$)/i.test(x.Name)) return 0;
+    if (/virtual|docker|vmnet|vethernet|wsl|tun|hyper|loopback/i.test(x.Name)) return 4;
     if (/^100\./.test(x.Address)) return 2;
-    return /virtual|docker|vmnet|vethernet|wsl|tun|hyper|loopback/i.test(x.Name) ? 3 : 1;
+    if (/^(?:wlan|wi-?fi|en0|eth0|br-lan|无线|以太网$)/i.test(x.Name)) return 0;
+    return 1;
   };
   return [...(S.Interfaces || [])].filter((x) => x.Private).sort((a, b) => rank(a) - rank(b));
 }
 function addressPicker() {
-  if (S.Listen)
-    return hint("本组主机地址　" + S.Listen) + `<input type="hidden" id="bindAddress" value="${esc(S.Listen)}">`;
   const addresses = suitableAddresses();
+  const primary = S.Listen || S.SavedListen;
+  if (primary) {
+    const port = primary.split(":")[1];
+    const choices = (window.LinkFlowAndroid ? [] : addresses).filter(x => !/^100\./.test(x.Address) && !/virtual|docker|vmnet|vethernet|wsl|tun|hyper|loopback/i.test(x.Name))
+      .map(x => ({ addr: x.Address + ":" + port, label: "同一局域网 · " + x.Name }))
+      .filter(x => x.addr !== primary && (!S.LANListen || S.LANListen === x.addr));
+    const main = { addr: primary, label: addresses.find(x => x.Address === primary.split(":")[0])?.Name || "原主机地址" };
+    if (/^100\./.test(primary)) choices.push(main);
+    else choices.unshift(main);
+    return '<label class="field">扫码连接方式<select id="bindAddress">' +
+      choices.map(x => '<option value="' + esc(x.addr) + '">' + esc(x.label + " · " + x.addr) + '</option>').join("") +
+      '</select></label>' + hint("手机连同一路由器的 Wi-Fi 时选局域网。用移动数据时，需先接入主机所在的虚拟专网，再选对应网卡。");
+  }
   return `<details ${addresses.length ? "" : "open"}><summary>高级选项 · ${addresses.length ? "自动选择 " + esc(addresses[0].Name) : "手动指定主机地址"}</summary>
  ${formField("本机私网地址和端口", "bindAddress", "例如 192.168.0.20:19467", addresses.length ? addresses[0].Address + ":19467" : "", "text", 30, 'list="addresses"')}
  <datalist id="addresses">${addresses.map((x) => `<option value="${esc(x.Address)}:19467">${esc(x.Name)}</option>`).join("")}</datalist>
@@ -93,7 +105,7 @@ function welcome() {
 function joinForm() {
   dialog(
     "连接已有设备组",
-    hint("在主机的「设备组」中生成一次性二维码。确认来源后再加入。") +
+    hint("请先连接主机所在的 Wi-Fi，或接入同一虚拟专网。再扫主机生成的一次性二维码。") +
       `<label class="field">连接码<textarea id="invite-code" maxlength="4096" spellcheck="false" placeholder="粘贴 lfc1. 开头的连接码" autofocus></textarea></label>
  <div class="subactions">${scanButton()}${btn("paste-code", "粘贴连接码", "copy", "linkbtn")}</div>` +
       checkBox("share-on-join", "共享本机出口", "允许组内选中的设备使用这台设备的带宽。"),
@@ -115,7 +127,7 @@ function inviteForm() {
   );
 }
 async function newLink(address = S.Listen, manage = true) {
-  const r = await action("invite", { Address: address, Manage: manage }, "", true);
+  const r = await action("invite", { Address: address, Manage: manage, LocalNetwork: true }, "", true);
   if (!r) return;
   lastLink = r.Value;
   dialog(
@@ -124,7 +136,7 @@ async function newLink(address = S.Listen, manage = true) {
  ${r.QR ? `<img src="${r.QR}" alt="LinkFlow 一次性连接码" width="216" height="216">` : ""}
  <b>${manage ? "连接自己的设备" : "仅接入，不授予控制权限"}</b>
  <small id="expiry"></small></div>` +
-      hint("手机打开 LinkFlow 扫一扫。电脑选择「加入设备组」，粘贴下方连接码。") +
+      hint((/^100\./.test(address) ? "请先接入主机所在的专网，再打开 LinkFlow 扫码。" : "请先连接同一路由器的 Wi-Fi，再打开 LinkFlow 扫码。") + " 主机 " + address) +
       `<div class="codeBox"><code>${esc(lastLink)}</code>${btn("copy-link", "复制", "copy", "secondary")}</div>`,
     btn("revoke", "撤销连接码", "close", "secondary") + btn("close", "完成", "", "primary"),
     "qrDialog",

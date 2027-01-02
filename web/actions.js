@@ -55,6 +55,7 @@ function selectBackend() {
 }
 async function handleAction(op, v) {
   if (!S) return;
+  if (op?.startsWith("update-")) return handleUpdate(op.slice(7), v);
   if (op?.startsWith("file-")) return fileAction(op, v);
   switch (op) {
     case "tool":
@@ -181,6 +182,7 @@ async function handleAction(op, v) {
         option("group", "hub", "设备组", "主机配对、扫码连接和设备管理") +
           option("access", "link", "接入指南", classic() ? "查看兼容模式说明" : "本机代理和网络配置") +
           option("export", "down", "导出运行记录", "保存当前会话的 CSV 文件") +
+          option("update-check", "sync", "检查更新", "当前版本 " + S.Version) +
           option("about", "info", "关于汇流", "LinkFlow " + S.Version) +
           option("quit", "power", "退出汇流", classic() ? "关闭当前控制端" : "停止本机服务并释放临时配置"),
       );
@@ -458,6 +460,12 @@ function bindActions() {
     },
     { passive: true },
   );
+  document.addEventListener("pointerdown", (e) => {
+    if (e.pointerType === "touch") {
+      hover = e.target.closest("#plot") ? e.clientX : null;
+      plotHover();
+    }
+  }, { passive: true });
   body.addEventListener(
     "scroll",
     () => {

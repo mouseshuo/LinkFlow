@@ -28,6 +28,7 @@ var webRoot embed.FS
 
 type localAccess struct{ Addr, Key string }
 type localUI struct {
+	updates updater
 	ctrl    *controller
 	access  localAccess
 	mu      sync.Mutex
@@ -220,11 +221,23 @@ func (u *localUI) handle(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	switch r.Method + " " + path {
+	case "GET /api/update/status", "POST /api/update/check", "POST /api/update/download", "POST /api/update/cancel", "POST /api/update/install":
+		s, err := u.updates.action(u, strings.TrimPrefix(path, "/api/update/"))
+		if err != nil {
+			fail(409, err.Error())
+			return
+		}
+		send(200, s)
+		if s.Phase == "installing" {
+			u.requestStop()
+		}
 	case "POST /api/launch":
 		send(200, map[string]string{"Ticket": u.issue()})
 	case "GET /api/state":
 		s := ctrl.state()
 		s.Solo = ctrl.solo
+		s.Version = version
+		s.LANListen = ""
 		// Never trust presentation flags supplied by a remote peer.
 		s.SystemView, s.HasSystem, s.Tools = system, u.ctrl.desktop != nil, nil
 		if system {
@@ -233,6 +246,9 @@ func (u *localUI) handle(w http.ResponseWriter, r *http.Request) {
 		if s.LocalHost {
 			ctrl.mu.Lock()
 			s.SavedListen = ctrl.cfg.Listen
+			if lan := ctrl.savedLANLocked(); lan != nil {
+				s.LANListen = lan.Address
+			}
 			ctrl.mu.Unlock()
 		}
 		s.Download = ctrl.download.view()

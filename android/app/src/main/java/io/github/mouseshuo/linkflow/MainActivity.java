@@ -8,6 +8,12 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.pm.PackageInfo;
+import android.provider.Settings;
+import java.io.File;
+import java.io.FileInputStream;
+import java.security.MessageDigest;
+import java.util.Arrays;
 import android.graphics.Color;
 import android.net.Uri;
 import android.net.wifi.WifiManager;
@@ -153,6 +159,13 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code,result,data);
+        if (code == INSTALL_PERMISSION) {
+            if (!getPackageManager().canRequestPackageInstalls()) {
+                pendingUpdate = null;
+                hint("未授予安装权限，稍后可重试");
+            }
+            return;
+        }
         if (code == SAVE_DOWNLOAD) {
             CompletedDownloads.Entry source=pendingDownload;
             pendingDownload=null;
@@ -215,6 +228,11 @@ public final class MainActivity extends Activity {
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         focused = hasFocus;
+        if (hasFocus && pendingUpdate != null && getPackageManager().canRequestPackageInstalls()) {
+            String sha256 = pendingUpdate;
+            pendingUpdate = null;
+            requestInstall(sha256);
+        }
     }
     @Override protected void onDestroy() {
         origin = null;
@@ -249,7 +267,65 @@ public final class MainActivity extends Activity {
         deleteDialog.show();
     }
 
+    private boolean installing;
+    private String pendingUpdate;
+    private static final int INSTALL_PERMISSION = 65;
+
+    @SuppressWarnings("deprecation")
+    private boolean validUpdate(File file, String sha256) throws Exception {
+        MessageDigest hash = MessageDigest.getInstance("SHA-256");
+        try (FileInputStream input = new FileInputStream(file)) {
+            byte[] buffer = new byte[65536];
+            int count;
+            while ((count = input.read(buffer)) != -1) hash.update(buffer, 0, count);
+        }
+        StringBuilder value = new StringBuilder();
+        for (byte b : hash.digest()) value.append(String.format("%02x", b & 255));
+        if (!sha256.equals(value.toString())) return false;
+        PackageManager pm = getPackageManager();
+        PackageInfo next = pm.getPackageArchiveInfo(file.getAbsolutePath(), PackageManager.GET_SIGNATURES);
+        PackageInfo current = pm.getPackageInfo(getPackageName(), PackageManager.GET_SIGNATURES);
+        return next != null && current.packageName.equals(next.packageName)
+                && next.versionCode > current.versionCode && current.signatures != null
+                && current.signatures.length > 0 && Arrays.equals(current.signatures, next.signatures);
+    }
+
+    private void requestInstall(String sha256) {
+        if (installing || origin == null || isFinishing() || isDestroyed()) return;
+        if (!getPackageManager().canRequestPackageInstalls()) {
+            pendingUpdate = sha256;
+            try {
+                hint("请允许汇流安装应用，然后返回继续更新");
+                startActivityForResult(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + getPackageName())), INSTALL_PERMISSION);
+            } catch (RuntimeException e) { pendingUpdate = null; hint("请在系统设置中允许汇流安装应用"); }
+            return;
+        }
+        installing = true;
+        new Thread(() -> {
+            boolean valid;
+            try { valid = validUpdate(UpdateProvider.apk(this), sha256); }
+            catch (Exception e) { valid = false; }
+            final boolean verified = valid;
+            runOnUiThread(() -> {
+                installing = false;
+                if (origin == null || isFinishing() || isDestroyed()) return;
+                if (!verified) { hint("安装包、版本或应用签名不匹配，请重新检查更新"); return; }
+                if (!focused) { hint("请回到汇流点击安装更新"); return; }
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW)
+                            .setDataAndType(UpdateProvider.URI, UpdateProvider.MIME)
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+                } catch (RuntimeException e) { hint("无法打开系统安装器，请检查安装权限"); }
+            });
+        }, "LinkFlow verify update").start();
+    }
+
     private final class Bridge {
+        @JavascriptInterface public void installUpdate(String sha256) {
+            if (!focused || origin == null || sha256 == null || !sha256.matches("[0-9a-f]{64}")) return;
+            runOnUiThread(() -> { if (focused) requestInstall(sha256); });
+        }
         @JavascriptInterface public String listDownloads() {
             return origin == null ? null : downloads.list();
         }

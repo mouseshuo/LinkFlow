@@ -53,58 +53,74 @@ function modes() {
     )
     .join("")}</div>`;
 }
-function chart() {
-  const now = latest.t,
-    range = period * 1000,
-    k = unit === "Mbps" ? 1 : 8,
-    sel = samples.filter((s) => s.t >= now - range);
-  const left = 38,
-    w = 460,
-    top = 12,
-    h = 147;
-  const x = (t) => left + Math.max(0, 1 - (now - t) / range) * w;
-  const maxval = Math.max(1, ...sel.map((s) => Math.max(s.rx, s.tx) / k));
-  const mag = 10 ** Math.floor(Math.log10(maxval));
-  const cap =
-    [1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10, 12].map((n) => n * mag).find((n) => n >= maxval * 1.06) || maxval;
-  const y = (v) => top + h - (h * (v / k)) / cap;
-  const grid = [0, 1, 2, 3, 4]
-    .map((i) => {
-      const label = (cap * i) / 4;
-      return `<line x1="${left}" y1="${top + h - (i * h) / 4}" x2="${left + w}" y2="${top + h - (i * h) / 4}" stroke-dasharray="3 4"/>
-  <text x="30" y="${top + h + 4 - (i * h) / 4}" text-anchor="end">${Number(label.toFixed(2))}</text>
-  <text x="${left + (w * i) / 4}" y="181" text-anchor="${i === 0 ? "start" : i === 4 ? "end" : "middle"}">${i === 4 ? "现在" : i === 0 ? "−" + period / 60 + " 分" : "−" + (period * (4 - i)) / 4 + " 秒"}</text>`;
-    })
-    .join("");
-  function line(key, color) {
-    const poly = sel.map((v) => x(v.t).toFixed(1) + "," + y(v[key]).toFixed(2)).join(" ");
-    return `${key === "rx" ? `<polygon fill="url(#rxfill)" points="${x(sel[0].t)},${top + h} ${poly} ${left + w},${top + h}"/>` : ""}
-  <polyline points="${poly}" stroke="${color}" stroke-linejoin="round" stroke-linecap="round" stroke-width="${key === "rx" ? 2.2 : 1.8}" fill="none"/>
-  <circle cx="${left + w}" cy="${y(latest[key])}" r="3.8" stroke="var(--panel)" stroke-width="1.8" fill="${color}"/>`;
+// All geometry uses CSS pixels. An SVG without a viewBox keeps type,
+// strokes and markers independent of the card's aspect ratio.
+const plotResize = window.ResizeObserver ? new ResizeObserver(() => drawPlot()) : null;
+if (!plotResize) window.addEventListener("resize", drawPlot);
+let observedPlot;
+function drawPlot() {
+  const el = $("#plot");
+  if (!el || !latest) return;
+  const width = el.clientWidth, height = el.clientHeight;
+  if (width < 130 || height < 80) return;
+  const k = unit === "Mbps" ? 1 : 8, now = latest.t, range = period * 1000;
+  const sel = samples.filter(v => v.t >= now - range);
+  if (!sel.length) return;
+  const peak = Math.max(0.04, ...sel.map(v => Math.max(v.rx, v.tx) / k));
+  const rows = height < 170 ? 3 : 4;
+  const rough = peak * 1.05 / rows;
+  const base = 10 ** Math.floor(Math.log10(rough));
+  const step = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].find(v => v * base >= rough) * base;
+  const ticks = Array.from({length: rows + 1}, (_, i) => String(Number((i * step).toFixed(3))));
+  const left = Math.max(30, 10 + 7.5 * Math.max(...ticks.map(v => v.length)));
+  const w = width - left - 7, top = 12, h = height - top - 28;
+  const x = t => left + w * (1 - (now - t) / range);
+  const y = v => top + h * (1 - v / k / (step * rows));
+  const grid = ticks.map((v,i) => {
+    const at = top + h * (1 - i / rows);
+    return `<line x1="${left}" x2="${left+w}" y1="${at}" y2="${at}" stroke-dasharray="${i ? "3 4" : "none"}"/>
+      <text x="${left-9}" y="${at+4}" text-anchor="end">${v}</text>`;
+  }).join("");
+  const count = w < 330 ? 2 : 4;
+  const times = Array.from({length: count+1}, (_,i) => {
+    const sec = period * (count-i) / count;
+    const label = !sec ? "现在" : sec%60 ? "−" + sec + " 秒" : "−" + sec/60 + " 分钟";
+    return `<text x="${left+w*i/count}" y="${height-5}" text-anchor="${!i ? "start" : i===count ? "end" : "middle"}">${label}</text>`;
+  }).join("");
+  function series(key,color) {
+    const points = sel.map(v => x(v.t).toFixed(1)+","+y(v[key]).toFixed(1)).join(" ");
+    return `<defs><linearGradient id="${key}fill" x2="0" y2="1"><stop stop-color="${color}" stop-opacity=".16"/><stop offset="1" stop-color="${color}" stop-opacity=".01"/></linearGradient></defs>
+      <polygon fill="url(#${key}fill)" points="${x(sel[0].t)},${top+h} ${points} ${left+w},${top+h}"/>
+      <polyline points="${points}" stroke="${color}" stroke-linejoin="round" stroke-linecap="round" stroke-width="2" fill="none"/>
+      <circle cx="${left+w}" cy="${y(latest[key])}" r="4" stroke="var(--panel)" stroke-width="1.6" fill="${color}"/>`;
   }
-  return `<div id="plot" aria-label="接收与发送速率曲线">
- <svg viewBox="0 0 510 190" preserveAspectRatio="none" aria-hidden="true">
- <defs><linearGradient id="rxfill" x2="0" y2="1"><stop stop-color="var(--accent)" stop-opacity=".22"/><stop offset="1" stop-color="var(--accent)" stop-opacity=".015"/></linearGradient></defs>
- <g class="grid">${grid}</g>${line("rx", "var(--accent)")}${line("tx", "var(--teal)")}</svg>
- <div class="cursor" hidden><div></div></div></div>`;
+  el._axis = { left, w, x, y, top, h, sel, k, now, range };
+  el.querySelector("svg").innerHTML = `<g class="grid">${grid}${times}</g>${series("rx","var(--accent)")}${series("tx","var(--teal)")}`;
+  plotHover();
 }
 function plotHover() {
   const el = $("#plot");
-  if (!el) return;
+  if (!el?._axis) return;
   const cursor = el.querySelector(".cursor");
   cursor.hidden = true;
   if (hover == null) return;
-  const rect = el.getBoundingClientRect(),
-    scale = (((hover - rect.left) * 510) / rect.width - 38) / 460;
+  const {left,w,x,y,top,h,sel,k,now,range} = el._axis;
+  const scale = (hover - el.getBoundingClientRect().left - left) / w;
   if (scale < 0 || scale > 1) return;
-  const t = latest.t - (1 - scale) * period * 1000;
-  const point = samples.reduce((v, z) => (Math.abs(z.t - t) < Math.abs(v.t - t) ? z : v), samples[0]);
-  if (Math.abs(point.t - t) > Math.max(2500, period * 16)) return;
-  cursor.style.left = ((38 + 460 * scale) / 510) * 100 + "%";
+  const t = now - (1-scale)*range;
+  const point = sel.reduce((a,b) => Math.abs(a.t-t)<Math.abs(b.t-t) ? a : b);
+  if (Math.abs(point.t-t)>Math.max(2500,period*16)) return;
+  const pos = x(point.t);
   cursor.hidden = false;
-  cursor.classList.toggle("right", scale > 0.6);
-  const k = unit === "Mbps" ? 1 : 8;
-  cursor.firstElementChild.textContent = `${new Date(point.t).toLocaleTimeString("zh-CN", { hour12: false })}\n接收  ${fmt(point.rx / k)} ${unit}\n发送  ${fmt(point.tx / k)} ${unit}`;
+  cursor.style.left = pos+"px";
+  cursor.style.height = h+"px";
+  const tip = cursor.firstElementChild;
+  tip.innerHTML = `<time>${new Date(point.t).toLocaleTimeString("zh-CN",{hour12:false})}</time>` +
+    [["rx","接收"],["tx","发送"]].map(([name,label]) =>
+      `<span><i class="dot ${name}"></i>${label}<b>${fmt(point[name]/k)} ${esc(unit)}</b></span>`).join("");
+  const offset = pos+tip.offsetWidth+12 < el.clientWidth ? 12 : -tip.offsetWidth-12;
+  tip.style.left = Math.max(-pos,Math.min(el.clientWidth-tip.offsetWidth-pos,offset))+"px";
+  for (const key of ["rx","tx"]) cursor.querySelector("."+key+"-mark").style.top = (y(point[key])-top)+"px";
 }
 function telemetry() {
   const k = unit === "Mbps" ? 1 : 8;
@@ -117,7 +133,8 @@ function telemetry() {
  ]
    .map(([n, v, c]) => `<div><small><i class="dot ${c}"></i>${n}</small><strong>${v}</strong></div>`)
    .join("")}</div>
- ${chart()}
+ <div id="plot" aria-label="接收与发送速率曲线"><svg aria-hidden="true"></svg>
+ <div class="cursor" hidden><div></div><i class="rx-mark"></i><i class="tx-mark"></i></div></div>
  <div class="cardfoot"><span>本次接收　${size(S.Rx)}</span><span class="spacer"></span>${btn("access", classic() ? "系统加速" : backendName(S.Backend), "link", "linkbtn")}</div>`;
 }
 function exits() {
@@ -146,7 +163,13 @@ function overview() {
   setHTML($("#modePanel"), modes());
   setHTML($(".telemetry"), telemetry());
   setHTML($(".exits"), exits());
-  plotHover();
+  const plot = $("#plot");
+  if (plot !== observedPlot) {
+    plotResize?.disconnect();
+    plotResize?.observe(plot);
+    observedPlot = plot;
+  }
+  drawPlot();
 }
 function routerLink() {
   if (S.Tools?.includes("router")) return btn("tool", "路由管理", "external", "secondary", "router");
@@ -268,6 +291,7 @@ function settings() {
  ${cardRow("米家开关 · 可选", b.Enabled ? b.State + " · " + (b.Active ? "已开启加速" : "未接管") + (b.Last ? " · " + b.Last : "") : "未启用，未连接第三方服务。", btn("switch-info", "查看详情", "arrow"), "cloud")}
  </section><section class="card options"><h3>外观与应用</h3>
  ${cardRow("外观模式", themeText, btn("themes", "选择主题", "moon"), "sun")}
+ ${cardRow("软件更新", "当前版本 " + S.Version, btn("update-check", "检查更新", "sync"), "sync")}
  ${cardRow("关于汇流", "LinkFlow " + S.Version + " · MIT", btn("about", "关于", "info"), "info")}
  ${cardRow("退出汇流", classic() ? "停止本机控制台，保留远端主机当前状态。" : "停止本机服务，释放临时接入。", btn("quit", "退出", "power", "danger"), "power")}</section>`;
 }

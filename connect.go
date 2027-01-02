@@ -35,7 +35,7 @@ func (a *controller) decodeLink(code string) (inviteCode, error) {
 	addr := netip.AddrPortFrom(netip.AddrFrom4([4]byte(data[:4])), binary.BigEndian.Uint16(data[4:6])).String()
 	i, err := a.queryCertificate(addr)
 	if err != nil {
-		return inviteCode{}, errors.New("连接码已失效或主机不可达，请在本组主机上重新生成")
+		return inviteCode{}, err
 	}
 	pin := sha256.Sum256(i.Certificate)
 	if subtle.ConstantTimeCompare(pin[:16], data[6:22]) != 1 {

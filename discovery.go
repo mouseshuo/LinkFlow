@@ -44,7 +44,7 @@ func (a *controller) acceptProtocol(l net.Listener, c net.Conn, tc *tls.Config) 
 		return
 	}
 	a.mu.Lock()
-	ok := a.hub == l && time.Now().Before(a.invitation.Expiry)
+	ok := a.listenerLocked(l) && a.invitation.Address == l.Addr().String() && time.Now().Before(a.invitation.Expiry)
 	cert := a.cfg.Certificate
 	a.mu.Unlock()
 	if ok {
@@ -58,9 +58,13 @@ func (a *controller) queryCertificate(addr string) (inviteCode, error) {
 	}
 	dialer := net.Dialer{Timeout: 4 * time.Second}
 	c, err := dialer.DialContext(a.ctx, "tcp4", addr)
-	failure := errors.New("找不到本组主机，请确认主机在线且网络互通")
+	failure := errors.New("主机没有返回有效邀请，请检查连接码是否过期、已用或已撤销，再重新生成")
 	if err != nil {
-		return result, failure
+		ep, _ := netip.ParseAddrPort(addr)
+		if cgnat.Contains(ep.Addr()) {
+			return result, errors.New("无法连接 " + addr + "。若使用 Tailscale，请先连接主机所在的网络。也可在主机选择「同一局域网」重新生成二维码，并让手机连接同一路由器的 Wi-Fi。")
+		}
+		return result, errors.New("无法连接 " + addr + "。请让手机连接主机所在的 Wi-Fi，检查主机防火墙和访客网络隔离。仅用移动数据无法直连局域网。")
 	}
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(4 * time.Second))

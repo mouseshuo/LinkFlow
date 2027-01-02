@@ -225,6 +225,7 @@ label.checkfield {
   margin: 15px 0 10px;
   font-weight: 560;
 }
+#bindAddress { display: block; width: 100%; margin-top: 7px; font-weight: 400; }
 .field input,
 .field textarea {
   display: block;
@@ -824,9 +825,7 @@ dialog[open] {
   #plot {
     min-height: 135px;
   }
-  #plot text {
-    font-size: 14px;
-  }
+
   #status {
     padding-bottom: env(safe-area-inset-bottom);
     font-size: 10px;

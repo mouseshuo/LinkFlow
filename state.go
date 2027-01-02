@@ -39,6 +39,7 @@ type laneView struct {
 	Weight                  float64
 }
 type snapshot struct {
+	LANListen                                                                                                              string
 	HasSystem, SystemView                                                                                                  bool
 	Tools                                                                                                                  []string `json:",omitempty"`
 	SavedListen                                                                                                            string   `json:",omitempty"`
@@ -64,7 +65,7 @@ type snapshot struct {
 type command struct {
 	expect                                                           *selection
 	Op, Name, Address, Invite, ID, Mode, Backend, RouterURL, Profile string
-	Allow, Share, Adaptive, Manage                                   bool
+	LocalNetwork, Allow, Share, Adaptive, Manage                     bool
 	Domains, Extra                                                   []string
 }
 type peer struct {
@@ -79,11 +80,14 @@ type peer struct {
 	state                        string
 }
 type invitation struct {
-	Digest string
-	Expiry time.Time
-	Manage bool
+	Address string
+	Digest  string
+	Expiry  time.Time
+	Manage  bool
 }
 type controller struct {
+	lan                                            net.Listener
+	lanBind                                        lanEndpoint
 	desktop                                        *desktopSystem
 	inputWake                                      chan struct{}
 	memberWant, changing, restorePending, quitting bool
@@ -181,6 +185,7 @@ func (a *controller) close() {
 		case <-time.After(5 * time.Second):
 		}
 		a.mu.Lock()
+		a.closeLANLocked()
 		if a.beacon != nil {
 			a.beacon.Close()
 			a.beacon = nil
@@ -374,6 +379,7 @@ func (a *controller) ctrl(cmd command) (string, error) {
 	if cmd.Op == "cancel-invite" {
 		a.mu.Lock()
 		a.invitation = invitation{}
+		a.syncLANLocked()
 		a.mu.Unlock()
 		return "", nil
 	}
@@ -606,6 +612,7 @@ func (a *controller) forget(id string) error {
 	if err := a.updateLocked(c); err != nil {
 		return err
 	}
+	a.syncLANLocked()
 	if p := a.peers[id]; p != nil {
 		delete(a.peers, id)
 		go p.session.Close()

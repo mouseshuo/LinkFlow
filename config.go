@@ -25,7 +25,7 @@ import (
 	"unicode/utf8"
 )
 
-const version = "3.2.1"
+const version = "3.3.0"
 const peerPort = 19467
 const defaultProxy = 17839
 const deviceLimit = 32
@@ -34,6 +34,7 @@ const serverName = "linkflow.local"
 
 type identity struct{ ID, Name, Platform string }
 type member struct {
+	LAN      *lanEndpoint `json:",omitempty"`
 	Identity identity
 	Digest   string
 	Manage   bool
