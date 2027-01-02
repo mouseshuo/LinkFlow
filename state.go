@@ -39,11 +39,12 @@ type laneView struct {
 	Weight                  float64
 }
 type snapshot struct {
-	SavedListen                                                                                                            string `json:",omitempty"`
+	HasSystem, SystemView                                                                                                  bool
+	Tools                                                                                                                  []string `json:",omitempty"`
+	SavedListen                                                                                                            string   `json:",omitempty"`
 	Solo                                                                                                                   bool
 	Download                                                                                                               transferView
 	Linked                                                                                                                 []device
-	AccountID, AccountName                                                                                                 string
 	ControlOnly, LocalHost                                                                                                 bool
 	Revision                                                                                                               uint64
 	Busy                                                                                                                   bool
@@ -61,7 +62,6 @@ type snapshot struct {
 	Bridge                                                                                                                 bridgeView
 }
 type command struct {
-	Account, Password, CurrentPassword                               string
 	expect                                                           *selection
 	Op, Name, Address, Invite, ID, Mode, Backend, RouterURL, Profile string
 	Allow, Share, Adaptive, Manage                                   bool
@@ -79,12 +79,12 @@ type peer struct {
 	state                        string
 }
 type invitation struct {
-	Account string
-	Digest  string
-	Expiry  time.Time
-	Manage  bool
+	Digest string
+	Expiry time.Time
+	Manage bool
 }
 type controller struct {
+	desktop                                        *desktopSystem
 	inputWake                                      chan struct{}
 	memberWant, changing, restorePending, quitting bool
 	gatewaySkip                                    []string
@@ -92,7 +92,6 @@ type controller struct {
 	forward, sharing                               flowScope
 	download                                       transferManager
 	solo                                           bool
-	auth                                           loginLimit
 	beacon                                         *net.UDPConn
 	ctx                                            context.Context
 	cancel                                         context.CancelFunc
@@ -243,7 +242,6 @@ func (a *controller) snapshotLocked() snapshot {
 			s.Linked = append(s.Linked, v)
 		}
 		s.LocalHost = true
-		s.AccountName, s.AccountID = accountInfo(c)
 		if a.hub != nil {
 			s.Listen = a.hub.Addr().String()
 		}
@@ -251,6 +249,9 @@ func (a *controller) snapshotLocked() snapshot {
 		s.Bridge = a.bridge
 		s.Version = version
 		s.LocalID = c.Local.ID
+		if a.legacy.localID != "" {
+			s.LocalID = a.legacy.localID
+		}
 		s.Name = c.Local.Name
 		s.RouterURL = c.RouterURL
 		s.Backend = "classic"
@@ -318,7 +319,6 @@ func (a *controller) snapshotLocked() snapshot {
 		s.Revision = a.revision
 		s.LocalHost = true
 	}
-	s.AccountName, s.AccountID = accountInfo(c)
 	if s.Started.IsZero() {
 		s.Started = a.started
 	}
@@ -370,12 +370,6 @@ func (a *controller) ctrl(cmd command) (string, error) {
 	}
 	if a.solo {
 		return "", errors.New("独立下载窗口不支持设备操作")
-	}
-	if cmd.Op == "account-create" || cmd.Op == "password" || cmd.Op == "account-close" {
-		return a.accountSettings(cmd)
-	}
-	if cmd.Op == "login" && a.legacy == nil {
-		return "", a.join(cmd)
 	}
 	if cmd.Op == "cancel-invite" {
 		a.mu.Lock()

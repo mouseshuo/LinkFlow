@@ -28,8 +28,6 @@ type wire struct {
 	LAN                                    []string `json:",omitempty"`
 	SkipAck                                string   `json:",omitempty"`
 	Framed                                 bool     `json:",omitempty"`
-	Account, Proof                         string
-	password                               string
 	IsClassic                              bool
 	Kind, Key, Address, Status, Error      string
 	Who                                    identity
@@ -201,8 +199,8 @@ func (a *controller) listenLocked(addr string) error {
 	if addr == a.cfg.Listen {
 		return a.bindHostLocked(addr, a.cfg.ListenScope)
 	}
-	if a.cfg.Account == nil && a.cfg.Listen != "" && len(a.cfg.Members) > 0 {
-		return errors.New("已有设备记住了原地址。请先移除旧配对，再更换主机地址。")
+	if a.cfg.Listen != "" && len(a.cfg.Members) > 0 {
+		return errors.New("已有设备记住了原地址。请使用「更换主机地址」确认变更。")
 	}
 	return a.bindHostLocked(addr, listenScope{})
 }
@@ -224,9 +222,6 @@ func (a *controller) invite(cmd command) (string, error) {
 	}
 	code := randText(32)
 	a.invitation = invitation{Digest: digest(code), Expiry: time.Now().Add(10 * time.Minute), Manage: cmd.Manage}
-	if a.cfg.Account != nil && cmd.Manage {
-		a.invitation.Account = a.cfg.Account.Name
-	}
 	a.eventLocked("配对", "已创建一次性邀请，10 分钟内有效。")
 	return compactInvite(addr, code, a.cfg.Certificate), nil
 }
@@ -236,8 +231,8 @@ func (a *controller) stopHost() error {
 	if a.cfg.Parent != nil {
 		return errors.New("当前设备不是主机")
 	}
-	if len(a.cfg.Members) > 0 || a.cfg.Account != nil {
-		return errors.New("请先关闭账号登录并移除已配对设备")
+	if len(a.cfg.Members) > 0 {
+		return errors.New("请先移除已配对设备")
 	}
 	c := a.cfg.copy()
 	c.Listen = ""
@@ -296,10 +291,6 @@ func (a *controller) handshake(l net.Listener, c *tls.Conn) {
 	if err != nil || !v.Who.valid() {
 		return
 	}
-	if v.Kind == "login" {
-		a.login(l, c, v)
-		return
-	}
 	if len(v.Key) != 43 {
 		return
 	}
@@ -318,7 +309,7 @@ func (a *controller) handshake(l net.Listener, c *tls.Conn) {
 		}
 		secret := randText(32)
 		cfg := a.cfg.copy()
-		cfg.Members[v.Who.ID] = member{Identity: v.Who, Digest: digest(secret), Manage: inv.Manage, ViaAccount: inv.Account != ""}
+		cfg.Members[v.Who.ID] = member{Identity: v.Who, Digest: digest(secret), Manage: inv.Manage}
 		if a.updateLocked(cfg) != nil {
 			a.mu.Unlock()
 			return
@@ -326,7 +317,7 @@ func (a *controller) handshake(l net.Listener, c *tls.Conn) {
 		a.invitation = invitation{}
 		a.eventLocked("设备", "新设备已配对 · "+v.Who.Name)
 		a.mu.Unlock()
-		_ = frame(c, wire{OK: true, Key: secret, Who: cfg.Local, Manage: inv.Manage, Account: inv.Account, IsClassic: a.legacy != nil})
+		_ = frame(c, wire{OK: true, Key: secret, Who: cfg.Local, Manage: inv.Manage, IsClassic: a.legacy != nil})
 		return
 	}
 	if !known || !equalKey(m.Digest, digest(v.Key)) || v.Kind != "attach" {
@@ -377,9 +368,7 @@ func (a *controller) contact(addr string, cert []byte, msg wire) (net.Conn, wire
 		return nil, reply, errors.New("主机不可达或证书未通过校验，请核对网络与邀请")
 	}
 	c.SetDeadline(time.Now().Add(6 * time.Second))
-	if msg.Kind == "login" {
-		reply, err = authenticate(c.(*tls.Conn), msg)
-	} else if err = frame(c, msg); err == nil {
+	if err = frame(c, msg); err == nil {
 		reply, err = readFrame(c, 4096)
 	}
 	if err != nil || !reply.OK || !reply.Who.valid() {
@@ -393,36 +382,19 @@ func (a *controller) join(cmd command) error {
 	a.changes.Lock()
 	defer a.changes.Unlock()
 	a.mu.Lock()
-	if a.bridge.Enabled || a.cfg.Parent != nil || a.hub != nil || len(a.cfg.Members) > 0 || a.cfg.Account != nil || a.mode != "off" {
+	if a.bridge.Enabled || a.cfg.Parent != nil || a.hub != nil || len(a.cfg.Members) > 0 || a.mode != "off" {
 		a.mu.Unlock()
 		return errors.New("请先停止联动、加速和配对监听，并解除已有配对")
 	}
 	self := a.cfg.Local
 	a.mu.Unlock()
-	var inv inviteCode
-	var err error
-	msg := wire{Kind: "pair", Who: self}
-	account := ""
-	if cmd.Op == "login" {
-		inv, msg.Account, err = a.discover(cmd.Account, cmd.Address)
-		if err != nil {
-			return err
-		}
-		account = msg.Account
-		msg.Kind = "login"
-		msg.password = cmd.Password
-	} else {
-		inv, err = a.decodeLink(cmd.Invite)
-		if err != nil {
-			return err
-		}
-		msg.Key = inv.Token
+	inv, err := a.decodeLink(cmd.Invite)
+	if err != nil {
+		return err
 	}
+	msg := wire{Kind: "pair", Who: self, Key: inv.Token}
 	c, reply, err := a.contact(inv.Address, inv.Certificate, msg)
 	if err != nil {
-		if cmd.Op == "login" {
-			return errors.New("登录未通过，请核对账号和密码，或稍后再试")
-		}
 		return err
 	}
 	c.Close()
@@ -431,16 +403,12 @@ func (a *controller) join(cmd command) error {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.hub != nil || a.cfg.Parent != nil || len(a.cfg.Members) > 0 || a.cfg.Account != nil || a.mode != "off" {
+	if a.hub != nil || a.cfg.Parent != nil || len(a.cfg.Members) > 0 || a.mode != "off" {
 		return errors.New("设备状态已变化，请重新配对")
 	}
 	cfg := a.cfg.copy()
 	cfg.Listen = ""
 	cfg.Parent = &registration{ID: reply.Who.ID, Host: reply.Who.Name, Address: inv.Address, Token: reply.Key, Certificate: inv.Certificate, Manage: reply.Manage}
-	if reply.Account != "" && validAccount.MatchString(reply.Account) {
-		account = reply.Account
-	}
-	cfg.Parent.Account = account
 	cfg.Share = cmd.Share && !reply.IsClassic
 	if err = a.updateLocked(cfg); err != nil {
 		return err
@@ -660,7 +628,6 @@ func (a *controller) stream(p *peer, s *yamux.Stream, fromHub bool, budget chan 
 		snap.Extra = nil
 		snap.Proxy = ""
 		snap.Bridge = bridgeView{}
-		snap.AccountID, snap.AccountName = "", ""
 		snap.LocalHost = false
 		snap.Linked = nil
 		if !p.manage {

@@ -57,6 +57,18 @@ async function handleAction(op, v) {
   if (!S) return;
   if (op?.startsWith("file-")) return fileAction(op, v);
   switch (op) {
+    case "tool":
+      if (v === "steam")
+        return confirmAction("用实验参数启动 Steam？", "请先完全退出 Steam。汇流不会结束正在运行的进程。", "启动 Steam",
+          () => action("tool", { Name: v }, "已请求启动 Steam"));
+      return action("tool", { Name: v }, "已请求打开工具");
+    case "apps":
+      return dialog("编辑下载程序",
+        hint("每行填写一个程序名，例如 chrome.exe。最多 32 个，保留内置名单。") +
+        `<label class="field">自定义程序<textarea id="apps" maxlength="3600" spellcheck="false">${esc((S.Extra || []).join("\n"))}</textarea></label>` +
+        hint("加速运行时保存将使当前连接短暂重连。"), foot("save-apps", S.Mode === "off" ? "保存" : "保存并重连"));
+    case "save-apps":
+      return action("apps", { Extra: value("apps").split(/\r?\n/) }, "已发送至主机");
     case "browser-setup":
       dialog(
         "为浏览器准备汇流下载",
@@ -166,7 +178,7 @@ async function handleAction(op, v) {
     case "more":
       dialog(
         "更多操作",
-        option("account", "hub", "LinkFlow 账号", S.AccountName || "登录、建组或分发账号") +
+        option("group", "hub", "设备组", "主机配对、扫码连接和设备管理") +
           option("access", "link", "接入指南", classic() ? "查看兼容模式说明" : "本机代理和网络配置") +
           option("export", "down", "导出运行记录", "保存当前会话的 CSV 文件") +
           option("about", "info", "关于汇流", "LinkFlow " + S.Version) +
@@ -235,67 +247,13 @@ async function handleAction(op, v) {
       return;
     case "save-domains":
       return action("domains", { Domains: value("rule-editor").split(/\r?\n/) });
-    case "account":
-      return welcome();
+    case "group":
     case "pair":
-      return S.AccountName && S.LocalHost ? newLink() : welcome();
-    case "create":
-      return accountForm(true);
-    case "login":
-      return accountForm(false);
-    case "paste-login":
-      return pasteLogin();
-    case "showpass": {
-      const el = $("#pass");
-      el.type = el.type === "password" ? "text" : "password";
-      modal.querySelector("[data-act=showpass]").textContent = el.type === "password" ? "显示密码" : "隐藏密码";
-      return;
-    }
-    case "do-create": {
-      const address = readAddress();
-      const r = await action(
-        "account-create",
-        { Account: value("accountName").trim(), Password: value("pass"), Address: address },
-        "",
-        true,
-      );
-      if (r) {
-        modal.close();
-        await newLink(address, true);
-      }
-      return;
-    }
-    case "do-login": {
-      const r = await action(
-        "login",
-        {
-          Account: value("accountName").trim(),
-          Password: value("pass"),
-          Address: value("hostAddress").trim(),
-          Share: checked("share-on-join"),
-        },
-        "登录成功，正在同步设备",
-      );
-      if (r) navigate("overview");
-      else if ($("#hostDetails")) $("#hostDetails").open = true;
-      return;
-    }
-    case "issue":
-      return issueForm();
-    case "do-issue": {
-      const list = await call("issue", { Prefix: value("prefix"), Count: Number(value("amount")) });
-      handouts = list;
-      return showIssued();
-    }
-    case "copy-one": {
-      const e = handouts[Number(v)];
-      if (!e) return;
-      if ((await copyText(handout(e))) !== false && $("#given-" + v))
-        $("#given-" + v).textContent = "已复制此账号";
-      return;
-    }
-    case "copy-account":
-      return copyText(S.AccountName);
+      return welcome();
+    case "switch-view":
+      if (busy || !S.HasSystem) return;
+      if (S.Download?.Running) return warn("请先等待当前下载完成或取消下载。");
+      return changeGroupView();
     case "rebind-host": {
       const previous = S.Listen || S.SavedListen || "";
       const port = previous.split(":")[1] || "19467";
@@ -305,7 +263,7 @@ async function handleAction(op, v) {
         "更换主机地址",
         formField("本机私网地址和端口", "bindAddress", "例如 192.168.0.20:19467", S.Listen || fallback, "text", 30, 'list="addresses"') +
           `<datalist id="addresses">${cards.map((x) => `<option value="${esc(x.Address)}:${esc(port)}">${esc(x.Name)}</option>`).join("")}</datalist>` +
-          hint("请选择其他设备可达的本机网卡。原连接码将失效。账号成员断线后会尝试在局域网重新发现主机，跨网和独立配对设备可能需要重新登录或扫码。"),
+          hint("请选择其他设备可达的本机网卡。原连接码将失效。已配对设备断线后会在局域网重新查找主机，跨网络可能需要重新扫码。"),
         foot("save-host-address", "应用地址"),
       );
       return;
@@ -313,29 +271,6 @@ async function handleAction(op, v) {
     case "save-host-address":
       if (await action("rebind-host", { Address: readAddress() }, "已更新主机地址")) welcome();
       return;
-    case "password":
-      dialog(
-        "修改组密码",
-        hint("修改后，" + accountRemoval) +
-          formField("当前密码", "current", "", "", "password") +
-          formField("新密码", "pass", "至少 10 个字符", "", "password"),
-        foot("save-pass", "修改并退出旧会话"),
-      );
-      return;
-    case "save-pass":
-      return action("password", { CurrentPassword: value("current"), Password: value("pass") }, "密码已修改");
-    case "close-account":
-      dialog(
-        "关闭账号登录",
-        hint("关闭后将删除本账号的登录凭据。" + accountRemoval) +
-          formField("输入组密码确认", "current", "", "", "password"),
-        cancel() + btn("do-close-account", "关闭账号", "", "danger solid"),
-      );
-      return;
-    case "do-close-account":
-      return action("account-close", { CurrentPassword: value("current") }, "本组账号已关闭");
-    case "connect":
-      return newLink();
     case "invite":
       return inviteForm();
     case "do-invite":
@@ -381,7 +316,7 @@ async function handleAction(op, v) {
     case "forget":
       return confirmAction(
         "从组内移除此设备？",
-        "设备将断开连接。知道当前账号密码的设备可以重新登录，需要彻底退出时请同时修改组密码。",
+        "旧配对将失效，这台设备需要新的二维码才能再次加入。",
         "移除",
         async () => {
           if (await action("forget", { ID: v }, "已移除设备")) navigate("overview");
@@ -454,13 +389,14 @@ async function handleAction(op, v) {
       dialog(
         "关于汇流",
         `<div class="welcome"><img src="/logo.svg" alt="" width="44" height="44"><div><b>LinkFlow 汇流</b><small>v${esc(S.Version)} · MIT</small></div></div>` +
-          hint("汇流在属于你的设备间调度网络连接。每个独立组的账号、配对和运行记录由组内设备保存。") +
-          hint("无需公共账号服务器，不收集校园网密码，不上传设备列表。可选米家开关仅在显式配置后连接第三方服务。"),
+          hint("汇流在属于你的设备间调度网络连接。配对信息和运行记录由组内设备保存。") +
+          hint("无需公网服务器，不上传设备列表。可选米家开关仅在显式配置后连接第三方服务。"),
         `<a class="secondary" href="https://github.com/mouseshuo/LinkFlow" target="_blank" rel="noopener noreferrer">项目主页 ${icon("external", 15)}</a>` +
           btn("close", "完成", "", "primary"),
       );
       return;
     case "quit":
+      if (S.Download?.Running) return warn("请先完成或取消下载。");
       return confirmAction(
         "退出汇流？",
         classic()
@@ -534,7 +470,6 @@ function bindActions() {
     if (modal.open) return;
     clearInterval(startCountdown);
     modal.innerHTML = "";
-    handouts = [];
     lastLink = "";
     confirmHandler = null;
     modal._cards = [];

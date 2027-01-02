@@ -43,7 +43,7 @@ func lockInstance(dir string) (func(), error) {
 	}
 	return func() { syscall.CloseHandle(h) }, nil
 }
-func showApp(link string) error {
+func launchDesktopWindow(link string) error {
 	for _, base := range []string{os.Getenv("ProgramFiles(x86)"), os.Getenv("ProgramFiles"), os.Getenv("LOCALAPPDATA")} {
 		if !filepath.IsAbs(base) {
 			continue

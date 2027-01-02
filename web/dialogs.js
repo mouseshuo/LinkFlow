@@ -1,6 +1,5 @@
 "use strict";
 let confirmHandler = null,
-  handouts = [],
   lastLink = "",
   clipboardSlot = "",
   dialogType = "",
@@ -9,7 +8,7 @@ function dialog(title, content, buttons = "", kind = "") {
   dialogType = kind;
   confirmHandler = null;
   modal.className = kind;
-  modal.innerHTML = `<div class="dialog-title"><h2 id="modal-title">${esc(title)}</h2><button class="iconbtn" data-act="close" aria-label="关闭">${icon("close")}</button></div><div class="dialog-body">${content}<p id="account-progress" class="hint" role="status" hidden></p><div id="form-error" role="alert"></div></div>${buttons ? `<div class="dialog-foot">${buttons}</div>` : ""}`;
+  modal.innerHTML = `<div class="dialog-title"><h2 id="modal-title">${esc(title)}</h2><button class="iconbtn" data-act="close" aria-label="关闭">${icon("close")}</button></div><div class="dialog-body">${content}<div id="form-error" role="alert"></div></div>${buttons ? `<div class="dialog-foot">${buttons}</div>` : ""}`;
   if (!modal.open) modal.showModal();
   modal.scrollTop = 0;
   const focus = modal.querySelector("[autofocus]");
@@ -21,7 +20,7 @@ function laneDNSHint(l) {
   return reason ? cardRow("近期站点解析 · " + reason, dnsScope) : "";
 }
 const formField = (label, id, placeholder = "", value = "", type = "text", max = 128, other = "") =>
-  `<label class="field">${esc(label)}<input type="${type}" id="${id}" placeholder="${esc(placeholder)}" value="${esc(value)}" maxlength="${max}" autocomplete="${type === "password" ? "new-password" : "off"}" spellcheck="false" ${other}></label>`;
+  `<label class="field">${esc(label)}<input type="${type}" id="${id}" placeholder="${esc(placeholder)}" value="${esc(value)}" maxlength="${max}" autocomplete="off" spellcheck="false" ${other}></label>`;
 const checkBox = (id, title, text, checked = false) =>
   `<label class="checkfield"><input type="checkbox" id="${id}" ${checked ? "checked" : ""}><span><b>${esc(title)}</b><small>${esc(text)}</small></span></label>`;
 const cancel = () => btn("close", "取消", "", "secondary");
@@ -63,127 +62,38 @@ function pairedRows() {
     .map((d) => cardRow(d.Name, d.Online ? "在线" : "离线", btn("forget", "移除", "trash", "tiny", d.ID)))
     .join("");
 }
-const accountRemoval = "仅撤销通过本账号或其关联连接码加入的设备。独立配对的设备保留原权限，可在设备列表中手动移除。";
 function welcome() {
-  if (S.AccountName) {
-    const info = `<div class="identityCard"><span class="platform">${icon("hub", 24)}</span><div><b>${esc(S.AccountName)}</b><small>${S.LocalHost ? "独立组主机" : "已登录 · " + esc(S.Name)}</small></div>${btn("copy-account", "复制账号", "copy", "tiny")}</div>`;
-    if (S.LocalHost) {
-      const clients = pairedRows();
-      dialog(
-        "我的设备组",
-        info +
-          option("connect", "plus", "连接新设备", "用手机扫码或在另一台电脑粘贴连接码。") +
-          option("password", "shield", "修改组密码", "通过本账号或关联连接码加入的设备需重新登录。") +
-          (clients ? `<h4>已配对设备</h4>${clients}` : "") +
-          `<details><summary>组设置</summary>${hint("主机地址　" + (S.Listen || "上次使用的网络不可用"))}<div class="subactions">${btn("rebind-host", "更换主机地址", "link", "secondary")}${btn("close-account", "关闭账号登录", "power", "danger")}</div></details>`,
-        btn("issue", "为同学生成账号", "grid", "secondary") + btn("close", "完成", "", "primary"),
-      );
-    } else
-      dialog(
-        "我的设备组",
-        info +
-          hint("已记住此组，下次启动会自动连接。其他设备请从组主机扫码或用此账号登录。") +
-          option("leave", "power", "退出设备组", "清除本机凭据并通知主机移除本设备，离线时可在主机上手动移除。"),
-        btn("close", "完成", "", "primary"),
-      );
+  const paired = S.Listen || S.SavedListen;
+  const back = S.HasSystem ? option("switch-view", "switch",
+    S.SystemView ? "扫码组网" : "返回系统加速",
+    S.SystemView ? "作为主机生成二维码，或加入已有设备组。现有线路保持运行。" : "查看已接入的设备、系统流量和应用分流。") : "";
+  if (S.SystemView) {
+    dialog("我的设备组",
+      hint("当前由 " + (host()?.Name || "已配对主机") + " 调度。切换视图不会改变加速对象。") +
+      option("pick", "computer", "切换加速设备", "选择哪台设备使用当前线路。") + back);
     return;
   }
   if (member()) {
-    dialog(
-      "当前设备组",
-      hint("你通过一次性连接码加入。登录其他组前，请先退出此组。"),
-      foot("leave", "退出设备组"),
-    );
+    dialog("我的设备组", hint("已配对 " + (host()?.Name || "主机") + "。下次打开会自动重连。请在主机上添加其他设备。") +
+      back + option("leave", "power", "退出设备组", "清除本机配对并通知主机。"));
     return;
   }
-  const able = !S.Listen && devices().length <= 1 && !classic() && !S.Bridge?.Enabled;
-  const line = able
-    ? option("join", "link", "连接已有设备组", "扫一扫或粘贴连接码，无需再次输入密码。") +
-      option("login", "hub", "登录 LinkFlow 账号", "已有组主机？输入账号和组密码，同一网络自动查找。")
-    : "";
-  dialog(
-    "连接你的设备",
-    `<div class="welcome"><img src="/logo.svg" width="42" height="42" alt=""><div><b>LinkFlow Connect</b><small>只连接你的设备，不需要公共服务器</small></div></div>` +
-      line +
-      option("create", "plus", "在此设备建组", "首次使用或刚收到账号？在常开设备上建组。") +
-      (able
-        ? ""
-        : hint(
-            classic()
-              ? "兼容模式下，加入的设备可以远程控制已配对的旧版主机。"
-              : S.Linked?.length
-                ? "如需加入其他组，请先移除已配对设备，再到偏好设置中关闭监听。"
-                : S.Bridge?.Enabled
-                  ? "本机已启用米家联动，暂不能加入其他组。"
-                  : "本机已开启配对监听。如需加入其他组，请先在偏好设置中关闭监听。",
-          )) +
-      (S.Linked?.length ? `<details><summary>已配对设备 · ${S.Linked.length}</summary>${pairedRows()}</details>` : "") +
-      `<div class="subactions">${btn("issue", "为同学生成账号", "grid", "linkbtn")}${btn("invite", "仅用连接码", "link", "linkbtn")}</div>`,
-    "",
-    "welcomeDialog",
-  );
-}
-function accountForm(create) {
-  const group = `<div class="credentials">${formField("LinkFlow 账号", "accountName", "使用发到的账号或英文账号名", "", "text", 32, 'autocapitalize="none" autofocus')}
- ${formField(create ? "设置组密码" : "组密码", "pass", "至少 10 个字符", "", "password")}</div>
- <div class="subactions">${btn("paste-login", "粘贴收到的账号信息", "copy", "linkbtn")}${btn("showpass", "显示密码", "", "linkbtn")}</div>`;
-  dialog(
-    create ? "在此设备创建独立组" : "登录已有设备组",
-    hint(
-      create
-        ? "本机将作为组主机。收到初始密码后，请在建组前换成自己的密码。"
-        : "请使用建组时设置的密码。同一 Wi-Fi 下会自动查找组主机。",
-    ) +
-      (create && S.Linked?.length
-        ? hint("此前仅用连接码加入的设备会保留原权限。建组、改密或关闭账号都不会移除这些独立配对，请在设备列表中手动移除。")
-        : "") +
-      group +
-      (create
-        ? addressPicker()
-        : `<details id="hostDetails"><summary>找不到主机？手动填写地址</summary>${formField("主机私网地址", "hostAddress", "组主机的局域网或 Tailscale IPv4 地址")}${hint("默认端口 19467。校园网启用设备隔离时，请使用自己的组网地址。")}</details>` +
-          checkBox("share-on-join", "共享本机出口", "允许组内选中的设备使用本机带宽。默认关闭。")),
-    foot(create ? "do-create" : "do-login", create ? "建组并显示连接码" : "登录并连接", create ? "plus" : "link"),
-  );
-}
-async function pasteLogin() {
-  try {
-    const text = await navigator.clipboard.readText();
-    const a = text.match(/^账号\s+([a-z0-9_.-]+)$/im),
-      p = text.match(/^初始密码\s+([a-z0-9_-]+)$/im);
-    if (!a || !p) throw Error();
-    $("#accountName").value = a[1];
-    $("#pass").value = p[1];
-    notice($("#hostDetails") ? "请使用建组时设置的组密码" : "已填入初始密码，请换成自己的组密码");
-  } catch {
-    warn("请复制完整的单人账号信息，或手动填写");
+  const invite = option("invite", "grid", paired ? "添加设备" : "作为主机",
+    classic() ? "生成一次性二维码，仅允许查看或控制已接入的设备。" : "生成一次性二维码，邀请其他设备连接这台主机。");
+  let more = "";
+  if (paired) {
+    more += option("rebind-host", "link", "更换主机地址", paired);
+    if (classic() ? !S.Linked?.length : devices().length <= 1)
+      more += option("closehub", "power", "关闭监听", "停用当前连接码，停止接收配对。");
+  } else if (!classic() && devices().length <= 1 && !S.Bridge?.Enabled) {
+    more = option("join", "link", "加入设备组", "用安卓设备扫一扫，或粘贴主机生成的连接码。");
   }
-}
-function issueForm() {
-  dialog(
-    "批量生成独立账号",
-    hint("只在本机生成初始账号和随机密码。把每一份单独发给对应同学，由对方在自己的设备上建组。") +
-      formField("账号前缀", "prefix", "例如 studio", "lab", "text", 16) +
-      formField("生成数量", "amount", "", "5", "number", 3, 'min="1" max="100"') +
-      hint("关闭页面后不保留密码。请提醒每位同学在建组前把初始密码换成自己的密码。"),
-    foot("do-issue", "生成账号", "plus"),
-  );
-}
-function handout(v) {
-  return `LinkFlow 独立设备组\n账号 ${v.Account}\n初始密码 ${v.Password}\n\n1. 在自己的第一台电脑打开 LinkFlow，选择「登录 / 建组 → 在此设备建组」。\n2. 粘贴这份信息，请把初始密码换成自己的密码再建组。\n3. 其他设备用「连接已有设备组」扫码，或用同一账号和新密码登录。\n下载 https://github.com/mouseshuo/LinkFlow/releases/latest`;
-}
-function showIssued() {
-  dialog(
-    "单独分发给每位同学",
-    hint("已生成 " + handouts.length + " 份。每次只复制一份，避免把整组密码发到群里。") +
-      `<div class="issued">${handouts.map((v, i) => `<div><span><b>${esc(v.Account)}</b><small id="given-${i}">初始密码已隐藏</small></span>${btn("copy-one", "复制这一份", "copy", "secondary", String(i))}</div>`).join("")}</div>`,
-    btn("issue", "重新生成", "", "secondary") + btn("close", "完成并清除", "", "primary"),
-    "issuedDialog",
-  );
+  dialog("设备组", invite + more + pairedRows() + back);
 }
 function joinForm() {
   dialog(
     "连接已有设备组",
-    hint("在组主机的「连接新设备」中生成一次性连接码。确认来源后再加入。") +
+    hint("在主机的「设备组」中生成一次性二维码。确认来源后再加入。") +
       `<label class="field">连接码<textarea id="invite-code" maxlength="4096" spellcheck="false" placeholder="粘贴 lfc1. 开头的连接码" autofocus></textarea></label>
  <div class="subactions">${scanButton()}${btn("paste-code", "粘贴连接码", "copy", "linkbtn")}</div>` +
       checkBox("share-on-join", "共享本机出口", "允许组内选中的设备使用这台设备的带宽。"),
@@ -214,7 +124,7 @@ async function newLink(address = S.Listen, manage = true) {
  ${r.QR ? `<img src="${r.QR}" alt="LinkFlow 一次性连接码" width="216" height="216">` : ""}
  <b>${manage ? "连接自己的设备" : "仅接入，不授予控制权限"}</b>
  <small id="expiry"></small></div>` +
-      hint("手机打开 LinkFlow 扫一扫。电脑选择「连接已有设备组」，粘贴下方连接码。") +
+      hint("手机打开 LinkFlow 扫一扫。电脑选择「加入设备组」，粘贴下方连接码。") +
       `<div class="codeBox"><code>${esc(lastLink)}</code>${btn("copy-link", "复制", "copy", "secondary")}</div>`,
     btn("revoke", "撤销连接码", "close", "secondary") + btn("close", "完成", "", "primary"),
     "qrDialog",
@@ -237,7 +147,7 @@ async function newLink(address = S.Listen, manage = true) {
 }
 function accessInfo() {
   const info = classic()
-    ? ["连接现有主机", "已使用旧版控制端配对文件。操作会发送至原主机，退出控制台会保留它的运行模式。"]
+    ? ["连接现有主机", "由已配对主机负责网络调度。关闭窗口不影响主机当前的加速状态。"]
     : [
         "让下载应用使用汇流",
         "在下载应用的代理设置中选择 SOCKS5 或 HTTP，填写下方本机地址，再在汇流中选中此设备。应用支持多连接下载时，可同时利用多个独立出口。",
@@ -264,7 +174,7 @@ function selectTarget(id) {
     return;
   }
   const summary =
-    d.Platform === "OpenWrt"
+    S.SystemView && d.Platform!=="OpenWrt" ? "主机确认接入后，新的下载连接将使用可用出口。已有连接不会迁移。" : d.Platform === "OpenWrt"
       ? "若网关已配置，连接到该网桥的终端将使用可用出口。"
       : "这台设备的新连接将按组内可用出口分配。手动接入时，下载应用需先使用本机代理。";
   confirmAction("切换到 " + d.Name + "？", summary, "确认切换", () =>

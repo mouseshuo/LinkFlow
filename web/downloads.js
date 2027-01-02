@@ -55,7 +55,7 @@ window.linkFlowDownloadsChanged = () => {
   renderDownloads();
 };
 function downloadReady(route = routeState()) {
-  return S.Solo || !!(!classic() && route.active && S.Mode === "pool" && S.Target === S.LocalID && S.Enabled);
+  return S.Solo || !!(route.active && S.Mode === "pool" && S.Target === S.LocalID && (S.SystemView || (!classic() && S.Enabled)));
 }
 function downloadRoute(route, ready) {
   const here = S.Mode === "pool" && S.Target === S.LocalID;
@@ -116,15 +116,25 @@ function renderDownloads() {
    <div class="dhero"><span class="modeIcon">${icon("down", 24)}</span><div><h2>多路下载</h2>
    <p>${S.Solo ? "一个文件并行分段，完成后自动合并。只需文件直链。" : "浏览器已有的单连接下载不会自动拆分。粘贴文件直链，汇流会在服务器支持时分段下载并合并。"}</p></div></div>
    <div id="file-device" class="routeInfo"></div>
-   ${!S.Solo && !window.LinkFlowAndroid ? `<section class="card options" id="browser-option">
+   ${full && !window.LinkFlowAndroid ? `<section class="card options" id="browser-option">
     ${cardRow("Chrome 下载窗口", "在独立窗口中重新下载。Chrome 会尝试并行下载，实际并发数由浏览器和服务器决定。", btn("start-chrome", "打开 Chrome", "external"), "globe")}
     ${cardRow("Chrome / Edge 扩展", "右键公开文件直链，选「用汇流多路下载」。「自动加速大文件」默认关闭，可按域名开启。", btn("browser-setup", "设置扩展", "link"), "link")}
    </section>` : ""}
+   ${S.SystemView && S.Tools?.length ? `<section class="card options">${S.Tools.filter((id) => id !== "router").map((id) => {
+     const [name, text] = {
+       browser: ["下载浏览器", "在独立 Chrome 窗口尝试并行下载。"],
+       edge: ["Edge 右键下载", "使用已配置扩展的浏览器。"],
+       steam: ["Steam 下载 · 实验", "完全退出 Steam 后再启动。"],
+       diagnostics: ["下载诊断", "查看 Steam 连接和各条线路的流量。"],
+       guide: ["下载指南与实测", "在本机查看操作说明和实测记录。"],
+     }[id];
+     return cardRow(name, text, btn("tool", "打开", "external", "secondary", id), "down");
+   }).join("")}</section>` : ""}
    <section class="card">
     <div class="cardtitle"><h3>新建下载</h3><span class="spacer"></span>${btn("file-paste", "粘贴链接", "copy", "linkbtn")}</div>
     <label class="field">文件直链<input id="file-url" placeholder="https://…" autocomplete="off" autocorrect="off" spellcheck="false" maxlength="8192" inputmode="url"></label>
     <div class="file-controls"><label class="field">保存名称<input id="file-name" autocomplete="off" placeholder="留空使用链接中的文件名" maxlength="160"></label>
-     <label class="field">并发上限<select id="workers">${[1, 4, 8, 10, 12, 16].map((v) => `<option value="${v}" ${v === (S.Solo ? 10 : 8) ? "selected" : ""}>${v} 路</option>`).join("")}</select></label>
+     <label class="field">并发上限<select id="workers">${[1, 4, 8, 10, 12, 16].map((v) => `<option value="${v}" ${v === (S.Solo || S.SystemView ? 10 : 8) ? "selected" : ""}>${v} 路</option>`).join("")}</select></label>
      ${btn("file-start", "开始下载", "down", "primary")}</div>
     <small class="hint">拖入链接也可添加。仅支持公开的 HTTP / HTTPS 文件，不读取浏览器登录信息。</small>
     ${full ? `<div id="file-dns"></div>

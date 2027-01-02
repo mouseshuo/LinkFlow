@@ -66,9 +66,6 @@ func readRuntime(dir string) (localAccess, error) {
 	}
 	return localAccess{}, errors.New("当前目录中没有运行中的汇流实例")
 }
-func accountAction(op string) bool {
-	return op == "login" || op == "account-create" || op == "account-close" || op == "password"
-}
 func (r localAccess) call(path string, payload any) ([]byte, error) {
 	method := "GET"
 	var body io.Reader
@@ -87,9 +84,6 @@ func (r localAccess) call(path string, payload any) ([]byte, error) {
 	req.Header.Set("Authorization", "Bearer "+r.Key)
 	req.Header.Set("Content-Type", "application/json")
 	budget := 22 * time.Second
-	if cmd, ok := payload.(command); ok && path == "action" && accountAction(cmd.Op) {
-		budget = 55 * time.Second
-	}
 	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: budget, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -201,7 +195,7 @@ func (u *localUI) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 72<<10)
 	}
-	if path == "/api/login" && r.Method == "POST" && u.redeem(key) {
+	if path == "/api/session" && r.Method == "POST" && u.redeem(key) {
 		send(200, map[string]string{"Key": u.access.Key})
 		return
 	}
@@ -209,20 +203,43 @@ func (u *localUI) handle(w http.ResponseWriter, r *http.Request) {
 		fail(401, "控制台会话已结束，请重新打开汇流")
 		return
 	}
+	ctrl := u.ctrl
+	system := strings.HasPrefix(path, "/api/system/")
+	if system {
+		if ctrl.desktop == nil {
+			fail(404, "未配置系统加速")
+			return
+		}
+		ctrl = ctrl.desktop.engine
+		path = "/api/" + strings.TrimPrefix(path, "/api/system/")
+		switch path {
+		case "/api/state", "/api/action", "/api/browser-download", "/api/download-status", "/api/download", "/api/cancel-download", "/api/folder", "/api/events.csv":
+		default:
+			fail(404, "未找到操作")
+			return
+		}
+	}
 	switch r.Method + " " + path {
 	case "POST /api/launch":
 		send(200, map[string]string{"Ticket": u.issue()})
 	case "GET /api/state":
-		s := u.ctrl.state()
-		s.Solo = u.ctrl.solo
-		if s.LocalHost {
-			u.ctrl.mu.Lock()
-			s.SavedListen = u.ctrl.cfg.Listen
-			u.ctrl.mu.Unlock()
+		s := ctrl.state()
+		s.Solo = ctrl.solo
+		// Never trust presentation flags supplied by a remote peer.
+		s.SystemView, s.HasSystem, s.Tools = system, u.ctrl.desktop != nil, nil
+		if system {
+			s.Tools = u.ctrl.desktop.tools()
 		}
-		s.Download = u.ctrl.download.view()
-		if s.Profile != "classic" && !u.ctrl.solo {
+		if s.LocalHost {
+			ctrl.mu.Lock()
+			s.SavedListen = ctrl.cfg.Listen
+			ctrl.mu.Unlock()
+		}
+		s.Download = ctrl.download.view()
+		if !ctrl.solo {
 			s.Interfaces = networkCards()
+		}
+		if s.Profile != "classic" && !ctrl.solo {
 			for _, v := range []string{"manual", "clash", "router"} {
 				if inputSupported(v) {
 					s.Backends = append(s.Backends, v)
@@ -233,7 +250,7 @@ func (u *localUI) handle(w http.ResponseWriter, r *http.Request) {
 	case "GET /api/events.csv":
 		h.Set("Content-Type", "text/csv; charset=utf-8")
 		h.Set("Content-Disposition", "attachment; filename=LinkFlow-events.csv")
-		_, _ = w.Write(u.ctrl.eventsCSV())
+		_, _ = w.Write(ctrl.eventsCSV())
 	case "POST /api/browser-download":
 		var msg nativeRequest
 		d := json.NewDecoder(r.Body)
@@ -242,7 +259,10 @@ func (u *localUI) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		job := randText(16)
-		if err := u.ctrl.requestDownload(msg.request(job)); err != nil {
+		if ctrl.desktop != nil && !canDownload(ctrl.state()) && systemReady(ctrl.desktop.engine.state(), true) {
+			ctrl = ctrl.desktop.engine
+		}
+		if err := ctrl.requestDownload(msg.request(job)); err != nil {
 			fail(409, err.Error())
 			return
 		}
@@ -255,14 +275,17 @@ func (u *localUI) handle(w http.ResponseWriter, r *http.Request) {
 			fail(400, "下载任务编号无效")
 			return
 		}
-		job, ok := u.ctrl.download.jobStatus(query.Job)
+		job, ok := ctrl.download.jobStatus(query.Job)
+		if !ok && ctrl.desktop != nil {
+			job, ok = ctrl.desktop.engine.download.jobStatus(query.Job)
+		}
 		if !ok {
 			fail(404, "下载任务不存在或回执已过期")
 			return
 		}
 		send(200, job)
 	case "GET /api/download-status":
-		send(200, u.ctrl.download.view())
+		send(200, ctrl.download.view())
 	case "POST /api/download":
 		var q downloadRequest
 		d := json.NewDecoder(r.Body)
@@ -271,35 +294,20 @@ func (u *localUI) handle(w http.ResponseWriter, r *http.Request) {
 			fail(400, "下载参数无效")
 			return
 		}
-		if err := u.ctrl.requestDownload(q); err != nil {
+		if err := ctrl.requestDownload(q); err != nil {
 			fail(409, err.Error())
 			return
 		}
 		send(200, map[string]bool{"OK": true})
 	case "POST /api/cancel-download":
-		u.ctrl.download.cancelJob()
+		ctrl.download.cancelJob()
 		send(200, map[string]bool{"OK": true})
 	case "POST /api/folder":
-		if err := u.ctrl.revealDownloads(); err != nil {
+		if err := ctrl.revealDownloads(); err != nil {
 			fail(409, err.Error())
 			return
 		}
 		send(200, map[string]bool{"OK": true})
-	case "POST /api/issue":
-		var v struct {
-			Prefix string
-			Count  int
-		}
-		if json.NewDecoder(r.Body).Decode(&v) != nil {
-			fail(400, "发号参数无效")
-			return
-		}
-		list, err := issueLogins(v.Prefix, v.Count)
-		if err != nil {
-			fail(400, err.Error())
-			return
-		}
-		send(200, list)
 	case "POST /api/action":
 		var v command
 		d := json.NewDecoder(r.Body)
@@ -308,10 +316,13 @@ func (u *localUI) handle(w http.ResponseWriter, r *http.Request) {
 			fail(400, "无效的请求格式")
 			return
 		}
-		if accountAction(v.Op) {
-			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(50 * time.Second))
+		var value string
+		var err error
+		if system {
+			value, err = u.ctrl.desktop.action(v)
+		} else {
+			value, err = ctrl.ctrl(v)
 		}
-		value, err := u.ctrl.ctrl(v)
 		if err != nil {
 			fail(409, err.Error())
 			return

@@ -112,8 +112,8 @@ func (a *controller) rebindHost(addr string) error {
 	defer a.changes.Unlock()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.cfg.Account == nil || a.cfg.Parent != nil {
-		return errors.New("请在已创建账号的主机上选择监听地址")
+	if a.cfg.Listen == "" || a.cfg.Parent != nil {
+		return errors.New("请先在主机上创建配对邀请")
 	}
 	if err := a.bindHostLocked(addr, listenScope{}); err != nil {
 		return err
@@ -207,7 +207,7 @@ func (a *controller) reconnect(reg *registration, id identity) error {
 	}
 	err := a.attach(reg, id, reg.Address)
 	ep, _ := netip.ParseAddrPort(reg.Address)
-	if err == nil || ep.Addr().IsLoopback() || !validAccount.MatchString(reg.Account) {
+	if err == nil || ep.Addr().IsLoopback() || !goodID(reg.ID) {
 		return err
 	}
 	return a.rediscover(reg, id, findHost)
@@ -223,14 +223,13 @@ func (a *controller) rediscover(reg *registration, id identity, lookup func(cont
 	if !a.canReconnect(reg) {
 		return errors.New("连接已取消")
 	}
-	addr, err := lookup(a.ctx, reg.Account)
+	addr, err := lookup(a.ctx, reg.ID)
 	if err != nil {
 		return err
 	}
 	if addr == reg.Address || !a.canReconnect(reg) {
 		return errors.New("未发现新的主机地址")
 	}
-	// Discovery provides only a hint. Never fetch a new certificate or log in
-	// again: attach verifies the original pin, device ID and registration.
+	// Discovery provides only a hint. Never fetch a new certificate: attach verifies the original pin, device ID and registration.
 	return a.attach(reg, id, addr)
 }

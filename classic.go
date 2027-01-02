@@ -25,11 +25,14 @@ import (
 
 type classicClient struct {
 	binding            string
+	aliases            map[string]string
+	localID            string
 	address, key, host string
 	tls                *tls.Config
 	changes            sync.Mutex
 }
 type classicDashboard struct {
+	Extra                          []string
 	Version, ModeValue             int
 	Connections, Received, Elapsed int64
 	Down, Up                       float64
@@ -91,7 +94,7 @@ func (a *controller) bindClassic() error {
 		}
 		return nil
 	}
-	if c.Listen != "" || c.Account != nil || len(c.Members) > 0 || c.Backend != "manual" {
+	if c.Listen != "" || len(c.Members) > 0 || c.Backend != "manual" {
 		return errors.New("旧版兼容模式请使用独立的空目录")
 	}
 	c.ClassicBinding = a.legacy.binding
@@ -137,9 +140,12 @@ func (c *classicClient) status(ctx context.Context) (snapshot, error) {
 	if !classicID.MatchString(host) {
 		return snapshot{}, errors.New("请指定旧版主机的设备 ID")
 	}
+	return c.dashboard(d, host), nil
+}
+func (c *classicClient) dashboard(d classicDashboard, host string) snapshot {
 	mode := []string{"off", "pool", "local", "rules"}[d.ModeValue]
 	s := snapshot{Profile: "classic", Mode: mode, Target: d.Target, Pending: d.Pending, Note: d.Note, Issue: d.Failure, HostID: host,
-		Online: true, Manage: true, Adaptive: d.Adaptive, Busy: d.Busy, Connections: d.Connections, Rx: d.Received, DownMbps: d.Down, UpMbps: d.Up, Policy: "轮询"}
+		Extra: d.Extra, Online: true, Manage: true, Adaptive: d.Adaptive, Busy: d.Busy, Connections: d.Connections, Rx: d.Received, DownMbps: d.Down, UpMbps: d.Up, Policy: "轮询"}
 	if d.Adaptive {
 		s.Policy = "自适应"
 	}
@@ -158,7 +164,10 @@ func (c *classicClient) status(ctx context.Context) (snapshot, error) {
 		s.Devices = append(s.Devices, device{identity: identity{p.Key, strings.ToUpper(p.Key), platform}, Online: p.Ready || p.Stage == "on" || p.Stage == "standby", Ready: p.Ready, Active: p.Key == d.Target && mode == "pool", Status: p.Issue})
 	}
 	for _, l := range d.Lanes {
-		name := l.Link
+		name := c.aliases[l.Key]
+		if name == "" {
+			name = l.Link
+		}
 		if name == "" {
 			name = l.Key
 		}
@@ -168,12 +177,33 @@ func (c *classicClient) status(ctx context.Context) (snapshot, error) {
 		} else if l.Online {
 			state = "待命"
 		}
+		index := -1
 		for i, v := range s.Devices {
-			if v.ID == l.Key && l.Usable {
-				s.Devices[i].Share = true
+			if v.ID == l.Key {
+				index = i
+				break
 			}
 		}
+		if index < 0 && classicID.MatchString(l.Key) {
+			// Some nodes supply a network exit but cannot be selected as targets.
+			platform := map[string]string{"pad": "Android", "router": "OpenWrt", "mac": "macOS"}[l.Key]
+			if platform == "" {
+				platform = "Windows"
+			}
+			index = len(s.Devices)
+			s.Devices = append(s.Devices, device{identity: identity{l.Key, name, platform}})
+		}
+		if index >= 0 {
+			node := &s.Devices[index]
+			node.Online = node.Online || l.Online || l.Usable
+			node.Share = l.Usable
+		}
 		s.Lanes = append(s.Lanes, laneView{ID: l.Key, Owner: l.Key, Name: name, Available: l.Usable, Status: state, Rx: l.Bytes, Active: l.Active, Weight: l.Weight, Mbps: l.Mbps})
+	}
+	for i := range s.Devices {
+		if alias := c.aliases[s.Devices[i].ID]; alias != "" {
+			s.Devices[i].Name = alias
+		}
 	}
 	for _, e := range d.Events {
 		when, err := time.ParseInLocation("2006-01-02 15:04:05", e.At, time.Local)
@@ -184,7 +214,7 @@ func (c *classicClient) status(ctx context.Context) (snapshot, error) {
 		}
 		s.Events = append(s.Events, event{when, e.Kind, e.Message})
 	}
-	return s, nil
+	return s
 }
 func classicOperation(s snapshot, cmd command) (string, error) {
 	if s.Busy || s.Pending != "" || !s.Online || cmd.expect != nil && *cmd.expect != selected(s) {

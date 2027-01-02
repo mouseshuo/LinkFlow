@@ -68,13 +68,12 @@ func TestReconnectHostRebind(t *testing.T) {
 		t.Fatal(err)
 	}
 	memberID := randText(16)
-	a.cfg.Members[memberID] = member{ViaAccount: true}
+	a.cfg.Members[memberID] = member{}
 	a.mode, a.target = "pool", memberID
 	next := freeAddress(t)
-	if a.listenLocked(next) == nil || a.rebindHost(next) == nil {
-		t.Fatal("moved an invitation-only group")
+	if a.listenLocked(next) == nil {
+		t.Fatal("moved group without explicit rebind")
 	}
-	a.cfg.Account = &accountRecord{Name: "lab"}
 	a.invitation = invitation{Digest: "old"}
 	first := a.hub
 	busy, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -98,7 +97,7 @@ func TestReconnectHostRebind(t *testing.T) {
 		t.Fatal("rebind lost host state")
 	}
 	saved, err := readConfig(a.dir, "", 0)
-	if err != nil || saved.Listen != next || saved.Account == nil || len(saved.Members) != 1 {
+	if err != nil || saved.Listen != next || len(saved.Members) != 1 {
 		t.Fatal("rebind did not preserve the group on disk")
 	}
 	// Simulate a live listener whose original card no longer owns its IP.
@@ -129,12 +128,12 @@ func TestReconnectPinnedHost(t *testing.T) {
 			host, guest := testApp(t, "Host"), testApp(t, "Guest")
 			id := guest.cfg.Local
 			token := randText(32)
-			host.cfg.Members[id.ID] = member{Identity: id, Digest: digest(token), ViaAccount: true}
+			host.cfg.Members[id.ID] = member{Identity: id, Digest: digest(token)}
 			addr := freeAddress(t)
 			if err := host.listenLocked(addr); err != nil {
 				t.Fatal(err)
 			}
-			reg := &registration{ID: host.cfg.Local.ID, Account: "lab", Token: token, Address: freeAddress(t), Certificate: host.cfg.Certificate}
+			reg := &registration{ID: host.cfg.Local.ID, Token: token, Address: freeAddress(t), Certificate: host.cfg.Certificate}
 			dir := guest.dir
 			switch scenario {
 			case "wrong pin":
@@ -154,8 +153,8 @@ func TestReconnectPinnedHost(t *testing.T) {
 				t.Fatal("connected to a stale loopback address")
 			}
 			err := guest.rediscover(reg, id, func(_ context.Context, name string) (string, error) {
-				if name != reg.Account {
-					t.Fatal("wrong account for discovery")
+				if name != reg.ID {
+					t.Fatal("wrong host ID for discovery")
 				}
 				if scenario == "leave" {
 					if err := guest.leave(); err != nil {

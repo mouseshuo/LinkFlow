@@ -15,21 +15,19 @@ function hero(d, detail = false) {
       ? btn("mode", "恢复原网络", "power", "secondary", "off", can() ? "" : "disabled")
       : btn("choose", "加速此设备", "flash", "primary", d.ID, can() && d.Ready && d.Online ? "" : "disabled");
   } else if (!member() && !classic() && devices().length === 1) {
-    primary = S.AccountID
-      ? btn("account", "连接新设备", "plus", "primary")
-      : btn("account", "登录 / 建组", "hub", "primary");
+    primary = btn("group", "设备组", "hub", "primary");
   } else {
     primary = btn("pick", "切换设备", "switch", "primary", "", can() ? "" : "disabled");
   }
   const second = detail
-    ? d.Platform === "OpenWrt" && S.RouterURL
+    ? d.Platform === "OpenWrt" && (S.RouterURL || S.Tools?.includes("router"))
       ? routerLink()
       : isLocal
         ? btn("rename", "修改名称", "edit", "textbtn")
         : btn("copyid", "复制设备 ID", "copy", "textbtn", d.ID)
     : network
       ? btn("mode", "恢复原网络", "power", "textbtn", "off", can() ? "" : "disabled")
-      : btn("access", classic() ? "兼容模式" : "接入指南", "info", "textbtn");
+      : btn("access", classic() ? "系统加速" : "接入指南", "info", "textbtn");
   return `<div class="hero">${artwork(d?.Platform)}<div class="heroText">
  <div class="caption">${icon(detail ? "computer" : "pulse", 16)}${esc(target)}</div>
  <div class="heroName"><h2 title="${esc(name)}">${esc(name)}</h2>${d ? tag(detail ? deviceStatus(d) : isLocal ? "本机" : isHost ? "主机" : d.Platform || "接入端") : ""}</div>
@@ -120,7 +118,7 @@ function telemetry() {
    .map(([n, v, c]) => `<div><small><i class="dot ${c}"></i>${n}</small><strong>${v}</strong></div>`)
    .join("")}</div>
  ${chart()}
- <div class="cardfoot"><span>本次接收　${size(S.Rx)}</span><span class="spacer"></span>${btn("access", classic() ? "旧版主机" : backendName(S.Backend), "link", "linkbtn")}</div>`;
+ <div class="cardfoot"><span>本次接收　${size(S.Rx)}</span><span class="spacer"></span>${btn("access", classic() ? "系统加速" : backendName(S.Backend), "link", "linkbtn")}</div>`;
 }
 function exits() {
   const total = lanes().reduce((n, l) => n + (latest.byLane[l.ID] || 0), 0);
@@ -151,6 +149,7 @@ function overview() {
   plotHover();
 }
 function routerLink() {
+  if (S.Tools?.includes("router")) return btn("tool", "路由管理", "external", "secondary", "router");
   if (!S.RouterURL) return "";
   return `<a href="${esc(S.RouterURL)}" class="secondary" target="_blank" rel="noopener noreferrer">${icon("external", 16)}路由管理</a>`;
 }
@@ -192,7 +191,7 @@ function renderDevice() {
   ];
   const items = [
     ["系统", d.Platform || "未知"],
-    ["角色", root ? "主机" : mine ? "本机" : "接入端"],
+    ["角色", root ? "主机" : mine ? "本机" : classic() && !d.Ready && d.Share ? "仅提供出口" : "接入端"],
     ["当前状态", deviceStatus(d)],
     ["提供出口", d.Share ? "是" : "否"],
     ["往返时间", d.Online && !root && !classic() ? (d.RTT || "< 1") + " ms" : "—"],
@@ -207,7 +206,7 @@ function renderDevice() {
       (!mine && !root && !member() && !classic()
         ? cardRow(
             "撤销配对",
-            "移除后需用新连接码或当前账号密码重新加入。",
+            "移除后需用新的二维码重新配对。",
             btn("forget", "移除设备", "trash", "danger", d.ID),
           )
         : "") +
@@ -223,7 +222,7 @@ function settings() {
   const themeText = { auto: "跟随系统", light: "浅色", dark: "深色" }[theme];
   const right = `<div class="buttons">${routerLink()}${btn("router", S.RouterURL ? "更改" : "添加地址", S.RouterURL ? "edit" : "plus")}</div>`;
   let connection = classic()
-    ? cardRow("已配对的旧版控制端", "读取原主机的设备列表和调度状态。", btn("access", "使用说明", "info"), "hub")
+    ? cardRow("系统加速", "由配对主机管理系统线路。", btn("access", "使用说明", "info"), "hub")
     : cardRow(
         mode,
         port,
@@ -260,9 +259,8 @@ function settings() {
       ) +
       cardRow("退出设备组", "会通知主机移除此设备。离线退组后，可在主机手动移除。", btn("leave", "退出设备组", "", "danger"), "power");
   const b = S.Bridge || {};
-  return `<section class="card options"><h3>LinkFlow 账号</h3>
- ${cardRow(S.AccountName || "登录或创建独立设备组", S.AccountName ? (S.LocalHost ? "本机是此设备组的主机" : "已自动保存本机的登录凭据") : "每个人只使用自己的主机和网络。", btn("account", S.AccountName ? "账号管理" : "登录 / 建组", "hub"), "hub")}
- ${cardRow("批量生成账号", "离线生成并分别交给同学。不会关联你的设备。", btn("issue", "生成账号", "plus"), "grid")}</section>
+  return `<section class="card options"><h3>设备组</h3>
+ ${cardRow(S.SystemView ? "系统加速" : member() ? "已加入设备组" : "主机与配对", S.SystemView ? "管理已配对设备，或切换到扫码组网。" : "在主机生成二维码，其他设备扫码或粘贴连接码加入。", btn("group", "管理设备组", "hub"), "hub")}</section>
  <section class="card options"><h3>本机与连接</h3>
  ${cardRow(S.Name, role(), btn("rename", "重命名", "edit"), "computer")}${connection}</section>
  <section class="card options"><h3>路由与联动</h3>
@@ -303,7 +301,7 @@ function renderEvents() {
   );
 }
 function renderPage() {
-  if (page === "downloads" && !classic()) {
+  if (page === "downloads" && (!classic() || S.SystemView)) {
     renderDownloads();
     return;
   }
@@ -327,7 +325,11 @@ function renderPage() {
   if (page === "rules") {
     const old = classic();
     html = `<section class="card options"><h3>${modeName("rules")}</h3>
-  ${cardRow(old ? "沿用主机的下载程序名单" : "使用域名及其子域名匹配", old ? "请在旧版主机上编辑名单。" : "主机代理将匹配的连接分给可用出口，其他连接走默认网络。", btn("mode", S.Mode === "rules" ? "恢复原网络" : "启用分流", "rules", "primary", S.Mode === "rules" ? "off" : "rules", can() ? "" : "disabled"), "rules")}</section>`;
+  ${cardRow(old ? "沿用主机的下载程序名单" : "使用域名及其子域名匹配", old ? S.SystemView ? "下载程序使用指定线路，其余程序沿用主机规则。" : "请在主机上编辑名单。" : "主机代理将匹配的连接分给可用出口，其他连接走默认网络。", btn("mode", S.Mode === "rules" ? "恢复原网络" : "启用分流", "rules", "primary", S.Mode === "rules" ? "off" : "rules", can() ? "" : "disabled"), "rules")}</section>`;
+    if (S.SystemView) {
+      html += `<section class="card"><div class="cardtitle"><h3>自定义下载程序</h3><span class="spacer"></span>${btn("apps","编辑名单","edit")}</div>
+        <div class="domain-list">${(S.Extra || []).map((v) => `<code>${esc(v)}</code>`).join("") || empty("只使用主机内置名单", "rules")}</div></section>`;
+    }
     if (!old)
       html += `<section class="card"><div class="cardtitle"><h3>域名名单</h3><small>${doms.length} / 256</small><div class="spacer"></div>${btn("domains", "编辑名单", "edit", "secondary", "", can() ? "" : "disabled")}</div>
   <div class="domain-list">${doms.map((v) => `<code>${esc(v)}</code>`).join("") || empty(S.Manage ? "暂未添加域名" : "需要主机管理权限")}</div>

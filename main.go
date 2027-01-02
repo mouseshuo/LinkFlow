@@ -13,12 +13,15 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+	"time"
 )
+
+var startTray func(*localUI) func()
 
 type flags struct {
 	solo                                                      bool
 	dir, name, classicFile, classicServer, classicHost, bemfa string
-	headless, printURL, native, version, gui                  bool
+	headless, printURL, native, version, gui, tray            bool
 	port                                                      int
 }
 
@@ -35,6 +38,7 @@ func parseFlags() flags {
 	flag.BoolVar(&f.headless, "headless", false, "只启动服务")
 	flag.BoolVar(&f.printURL, "print-url", false, "打印一次性控制台链接")
 	flag.BoolVar(&f.native, "native", false, "由 macOS 应用管理此进程")
+	flag.BoolVar(&f.tray, "tray", false, "在 Windows 托盘中启动")
 	flag.BoolVar(&f.gui, "gui", false, "使用图形提示")
 	flag.BoolVar(&f.version, "version", false, "查看版本")
 	flag.IntVar(&f.port, "proxy", -1, "本机代理端口，0 自动分配")
@@ -43,7 +47,7 @@ func parseFlags() flags {
 		flag.PrintDefaults()
 		fmt.Fprintln(flag.CommandLine.Output(), `
 运行中的实例支持以下命令
-  status | open | url | check | stop
+  status | system-status | open | url | check | stop
   invite IPv4:port [manage]      生成 10 分钟单次邀请
   join [share]                   从标准输入读取邀请（请勿放进命令行）
   target ID | mode pool|local|rules|off
@@ -141,8 +145,11 @@ func clientCLI(r localAccess, args []string) error {
 				return nil
 			}
 			return showApp(link)
-		case "events", "status":
+		case "events", "status", "system-status":
 			url := "state"
+			if args[0] == "system-status" {
+				url = "system/state"
+			}
 			if args[0] == "events" {
 				url = "events.csv"
 			}
@@ -213,10 +220,17 @@ func runApp(f flags, args []string) error {
 	}
 	unlock, err := lockInstance(dir)
 	if err != nil {
+		if f.tray {
+			return nil
+		}
 		if f.headless || f.bemfa != "" || f.classicFile != "" {
 			return errors.New("配置目录正在使用中，请选择单独的 -data-dir")
 		}
 		r, err := readRuntime(dir)
+		for retry := 0; err != nil && retry < 30; retry++ {
+			time.Sleep(80 * time.Millisecond)
+			r, err = readRuntime(dir)
+		}
 		if err != nil {
 			return errors.New("无法锁定本机目录，请检查权限")
 		}
@@ -271,6 +285,15 @@ func runApp(f flags, args []string) error {
 		}
 		defer proxy.Close()
 	}
+	if !f.solo && c.legacy == nil {
+		c.desktop, err = openDesktop(c)
+		if err != nil {
+			return err
+		}
+		if c.desktop != nil {
+			defer c.desktop.close()
+		}
+	}
 	if err = c.run(); err != nil {
 		return err
 	}
@@ -282,6 +305,9 @@ func runApp(f flags, args []string) error {
 		return err
 	}
 	defer ui.close()
+	if !f.headless && !f.native && !f.printURL && !f.solo && startTray != nil {
+		defer startTray(ui)()
+	}
 	interrupts := make(chan os.Signal, 2)
 	signal.Notify(interrupts, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(interrupts)
@@ -293,7 +319,7 @@ func runApp(f flags, args []string) error {
 			go func() { _, _ = io.Copy(io.Discard, os.Stdin); ui.requestStop() }()
 		case f.printURL:
 			fmt.Println(link)
-		case !f.headless:
+		case !f.headless && !(f.tray && startTray != nil):
 			if err = showApp(link); err != nil {
 				return errors.New("未能打开控制台，可用 -headless 启动服务后执行 url")
 			}

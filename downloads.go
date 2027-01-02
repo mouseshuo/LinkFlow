@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -212,7 +213,8 @@ func canDownload(s snapshot) bool {
 	return dev && slices.ContainsFunc(s.Lanes, func(l laneView) bool { return l.Available })
 }
 func (a *controller) requestDownload(q downloadRequest) error {
-	if a.legacy != nil {
+	system := a.legacy != nil && a.legacy.localID != ""
+	if a.legacy != nil && !system {
 		return errors.New("请在接收文件的设备上打开多路下载")
 	}
 	if q.Workers == 0 {
@@ -225,7 +227,7 @@ func (a *controller) requestDownload(q downloadRequest) error {
 	if err != nil || !validateDownload(u) {
 		return errors.New("需要公网 HTTP 或 HTTPS 文件直链，不带登录凭据或片段")
 	}
-	if q.UseVerifiedIP && (a.solo || q.browser != nil || u.Scheme != "https") {
+	if q.UseVerifiedIP && (system || a.solo || q.browser != nil || u.Scheme != "https") {
 		return errors.New("虚拟地址兼容只适用于设备组内手动添加的 HTTPS 下载")
 	}
 	if q.Name == "" {
@@ -242,7 +244,7 @@ func (a *controller) requestDownload(q downloadRequest) error {
 		return err
 	}
 	s := a.state()
-	if !a.solo && !canDownload(s) {
+	if !a.solo && !canDownload(s) && !systemReady(s, system) {
 		return errors.New("请先将加速对象切换到本机，等待接入完成")
 	}
 	client := a.fileClient()
@@ -254,10 +256,10 @@ func (a *controller) requestDownload(q downloadRequest) error {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if !a.solo && (!canDownload(a.snapshotLocked()) || a.quitting) {
+	if now := a.snapshotLocked(); !a.solo && ((!canDownload(now) && !systemReady(now, system)) || a.quitting) {
 		return errors.New("当前线路或加速设备已经变化，请确认后重试")
 	}
-	if !a.solo {
+	if !a.solo && !system {
 		q.totals = newTransferTotals(s.Lanes)
 		if q.UseVerifiedIP {
 			q.totals.site = &verifiedSite{}
@@ -265,6 +267,11 @@ func (a *controller) requestDownload(q downloadRequest) error {
 		client.Transport = trackedTransport{client.Transport, q.totals}
 	} else if systemTransferMeter != nil {
 		q.totals = newTransferTotals(nil)
+		if system {
+			for i, l := range s.Lanes {
+				q.totals.names["system"+strconv.Itoa(i)] = l.Name
+			}
+		}
 		q.totals.system = true
 	}
 	return a.startFile(q, u.String(), dir, client)

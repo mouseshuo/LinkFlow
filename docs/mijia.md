@@ -41,7 +41,7 @@
 }
 ```
 
-传输采用[巴法云 MQTT 加密端口 9503](https://cloud.bemfa.com/docs/src/mqtt.html)。实现只接受指定主题的 `on` 与 `off`，忽略保留消息、标记为重复的消息和其他内容。实际状态按[开关协议](https://cloud.bemfa.com/docs/src/device-messages/switch.html)发到 `主题/up`。调试时请使用独立主题。第三方能看到开关状态。切勿将 UID、设备组口令或连接码提交到仓库。
+传输采用[巴法云 MQTT 加密端口 9503](https://cloud.bemfa.com/docs/src/mqtt.html)。实现只接受指定主题的 `on` 与 `off`，忽略保留消息、标记为重复的消息和其他内容。实际状态按[开关协议](https://cloud.bemfa.com/docs/src/device-messages/switch.html)发到 `主题/up`。调试时请使用独立主题。第三方能看到开关状态。切勿将 UID、本地配对凭据或连接码提交到仓库。
 
 ## 验证范围
 

@@ -33,7 +33,7 @@ func (a *controller) decodeLink(code string) (inviteCode, error) {
 		return inviteCode{}, errors.New("请完整粘贴连接码")
 	}
 	addr := netip.AddrPortFrom(netip.AddrFrom4([4]byte(data[:4])), binary.BigEndian.Uint16(data[4:6])).String()
-	i, _, err := a.queryCertificate("", addr)
+	i, err := a.queryCertificate(addr)
 	if err != nil {
 		return inviteCode{}, errors.New("连接码已失效或主机不可达，请在本组主机上重新生成")
 	}

@@ -9,7 +9,6 @@ import (
 	"io"
 	"net"
 	"net/netip"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -23,8 +22,7 @@ var groupAddr = &net.UDPAddr{IP: net.IPv4(239, 255, 78, 92), Port: 19468}
 
 const preface = "LF-PUBLIC/1\n"
 
-// The preface only returns a public certificate. Initial trust is established
-// by mutual SCRAM-PLUS on the subsequent TLS session. Reconnects pin that cert.
+// Only a live invitation exposes the certificate. The QR code pins it.
 func (a *controller) acceptProtocol(l net.Listener, c net.Conn, tc *tls.Config) {
 	c.SetDeadline(time.Now().Add(4 * time.Second))
 	r := bufio.NewReaderSize(c, 1024)
@@ -46,72 +44,50 @@ func (a *controller) acceptProtocol(l net.Listener, c net.Conn, tc *tls.Config) 
 		return
 	}
 	a.mu.Lock()
-	ok := a.hub == l && (a.cfg.Account != nil || time.Now().Before(a.invitation.Expiry))
+	ok := a.hub == l && time.Now().Before(a.invitation.Expiry)
 	cert := a.cfg.Certificate
 	a.mu.Unlock()
 	if ok {
 		_ = frame(c, wire{Kind: "public", Key: base64.RawStdEncoding.EncodeToString(cert)})
 	}
 }
-func (a *controller) discover(user, addr string) (inviteCode, string, error) {
-	var result inviteCode
-	name := accountName(user)
-	if !validAccount.MatchString(name) {
-		return result, "", errors.New("请输入本组的 LinkFlow 账号")
-	}
-	addr = strings.TrimSpace(addr)
-	if addr == "" {
-		found, err := findHost(a.ctx, name)
-		if err != nil {
-			return result, "", err
-		}
-		addr = found
-	}
-	if !strings.Contains(addr, ":") {
-		addr = net.JoinHostPort(addr, strconv.Itoa(peerPort))
-	}
-	if !validEndpoint(addr) {
-		return result, "", errors.New("请填写组主机的私有 IPv4 地址和端口")
-	}
-	return a.queryCertificate(name, addr)
-}
-func (a *controller) queryCertificate(name, addr string) (inviteCode, string, error) {
+func (a *controller) queryCertificate(addr string) (inviteCode, error) {
 	var result inviteCode
 	if !validEndpoint(addr) {
-		return result, "", errors.New("组地址无效")
+		return result, errors.New("组地址无效")
 	}
 	dialer := net.Dialer{Timeout: 4 * time.Second}
 	c, err := dialer.DialContext(a.ctx, "tcp4", addr)
 	failure := errors.New("找不到本组主机，请确认主机在线且网络互通")
 	if err != nil {
-		return result, "", failure
+		return result, failure
 	}
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(4 * time.Second))
 	if _, err = io.WriteString(c, preface); err != nil {
-		return result, "", failure
+		return result, failure
 	}
 	pub, err := readFrame(c, 4096)
 	if err != nil || pub.Kind != "public" {
-		return result, "", failure
+		return result, failure
 	}
 	cert, err := base64.RawStdEncoding.DecodeString(pub.Key)
 	if err != nil {
-		return result, "", failure
+		return result, failure
 	}
 	if _, err := clientTLS(cert); err != nil {
-		return result, "", err
+		return result, err
 	}
 	result.Address = addr
 	result.Certificate = cert
-	return result, name, nil
+	return result, nil
 }
 func (a *controller) discoveryLocked() {
 	if a.beacon != nil {
 		a.beacon.Close()
 		a.beacon = nil
 	}
-	if a.hub == nil || a.cfg.Account == nil {
+	if a.hub == nil {
 		return
 	}
 	ep := a.hub.Addr().(*net.TCPAddr).AddrPort()
@@ -138,11 +114,11 @@ func (a *controller) discoveryLocked() {
 	}
 	conn, err := net.ListenMulticastUDP("udp4", iface, groupAddr)
 	if err != nil {
-		a.eventLocked("账号", "局域网发现暂不可用，可用主机地址登录。")
+		a.eventLocked("配对", "局域网发现暂不可用，已配对设备仍可按原地址重连。")
 		return
 	}
 	a.beacon = conn
-	name := a.cfg.Account.Name
+	name := a.cfg.Local.ID
 	go func() {
 		var data [200]byte
 		for {
@@ -186,10 +162,10 @@ func (r *discoveryAnswers) add(addr string) {
 
 func (r *discoveryAnswers) result() (string, error) {
 	if r.conflict {
-		return "", errors.New("发现多个同名设备组，请在登录页填写自己的主机地址")
+		return "", errors.New("主机地址存在冲突，请确认网络或重新配对")
 	}
 	if r.address == "" {
-		return "", errors.New("未发现本组主机。请确认网络互通，或在下方填写主机的局域网或组网 IPv4 地址。")
+		return "", errors.New("未发现本组主机，请确认网络互通。")
 	}
 	return r.address, nil
 }

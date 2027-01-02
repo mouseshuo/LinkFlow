@@ -25,7 +25,7 @@ import (
 	"unicode/utf8"
 )
 
-const version = "3.1.2"
+const version = "3.2.0"
 const peerPort = 19467
 const defaultProxy = 17839
 const deviceLimit = 32
@@ -34,20 +34,17 @@ const serverName = "linkflow.local"
 
 type identity struct{ ID, Name, Platform string }
 type member struct {
-	ViaAccount bool
-	Identity   identity
-	Digest     string
-	Manage     bool
+	Identity identity
+	Digest   string
+	Manage   bool
 }
 type registration struct {
-	Account                  string
 	ID, Host, Address, Token string
 	Certificate              []byte
 	Manage                   bool
 }
 type config struct {
 	ClassicBinding   string
-	Account          *accountRecord
 	Local            identity
 	Listen           string
 	ListenScope      listenScope `json:",omitzero"`
@@ -229,6 +226,17 @@ func readConfig(dir, name string, port int) (config, error) {
 	}
 	if _, err := c.serverTLS(); err != nil {
 		return config{}, err
+	}
+	// Credentials are per device. Rewrite older configurations only after
+	// validation, dropping the obsolete group verifier but keeping pairings.
+	var old struct {
+		Account json.RawMessage
+		Parent  *struct{ Account string }
+	}
+	if json.Unmarshal(b, &old) == nil && (len(old.Account) > 0 || old.Parent != nil && old.Parent.Account != "") {
+		if err := saveConfig(dir, c); err != nil {
+			return config{}, err
+		}
 	}
 	return c, nil
 }

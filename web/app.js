@@ -80,7 +80,7 @@ const chosen = () =>
 const classic = () => S.ControlOnly || S.Profile === "classic",
   member = () => S.Profile === "member";
 const can = () => S.Manage && S.Online && failures < 3 && !S.Busy && !S.Pending;
-const role = () => (classic() ? "兼容控制端" : member() ? (S.Manage ? "控制端" : "接入端") : "主机");
+const role = () => (classic() ? S.LocalID === S.HostID ? "系统主机" : "控制端" : member() ? (S.Manage ? "控制端" : "接入端") : "主机");
 const modeName = (m = S.Mode) =>
   ({
     off: "原网络",
@@ -89,7 +89,7 @@ const modeName = (m = S.Mode) =>
     rules: classic() ? "应用分流" : "域名分流",
   })[m] || "等待主机";
 const backendName = (k) =>
-  ({ manual: "本机代理", clash: "Clash Verge", router: "Linux 网关", classic: "兼容模式" })[k] || "未设置";
+  ({ manual: "本机代理", clash: "Clash Verge", router: "Linux 网关", classic: "系统加速" })[k] || "未设置";
 const deviceIcon = (d) => `<span class="platform ${symbol(d)}">${icon(symbol(d), 17)}</span>`;
 // Enabled describes this machine only. Remote targets and classic controllers
 // report the applied state through the selected device.
@@ -115,6 +115,7 @@ function deviceStatus(d, route = routeState()) {
   if (d.ID === S.Pending || (d.ID === S.Target && !route.off)) return route.label;
   if (d.ID === S.LocalID && !route.active && (!S.Online || S.Issue || failures >= 3)) return route.label;
   if (d.Status) return d.Status;
+  if (classic() && !d.Ready && d.Share) return "仅提供出口";
   if (!d.Ready) return "未就绪";
   if (d.Share && route.active && S.Mode === "pool" && available().some((l) => l.Owner === d.ID)) return "提供出口";
   return d.ID === S.HostID ? "主机在线" : "在线";
@@ -157,17 +158,39 @@ function end(text) {
     sessionStorage.removeItem("linkflow.session");
   } catch {}
 }
-const accountAction = (op) => ["login", "account-create", "password", "account-close"].includes(op);
-async function call(route, data, token = key) {
+let view = "auto";
+async function changeGroupView() {
+  if (busy || !S.HasSystem) return;
+  busy = true;
+  try {
+    const next = S.SystemView ? "group" : "system";
+    const state = await call("state", null, key, next);
+    view = next;
+    S = state;
+    samples = [];
+    hover = latest = lastFrame = null;
+    failures = 0;
+    collect(state);
+    body.innerHTML = "";
+    $("#find").value = "";
+    navigate("overview");
+    if (next === "group") welcome();
+  } catch (e) {
+    warn(e.message);
+  } finally {
+    busy = false;
+  }
+}
+async function call(route, data, token = key, scope = view) {
   let response;
   try {
-    response = await fetch("/api/" + route, {
+    response = await fetch("/api/" + (scope === "system" && route !== "quit" ? "system/" : "") + route, {
       method: data != null ? "POST" : "GET",
       headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
       body: data == null ? null : JSON.stringify(data),
       cache: "no-store",
       redirect: "error",
-      signal: AbortSignal.timeout?.(route === "action" && accountAction(data?.Op) ? 55000 : 24000),
+      signal: AbortSignal.timeout?.(24000),
     });
   } catch {
     throw Error("本机服务未响应，请检查汇流是否仍在运行");
@@ -185,12 +208,6 @@ async function action(Op, params = {}, msg = "设置已保存", keep = false) {
   if (busy) return;
   busy = true;
   document.body.classList.add("waiting");
-  const status = accountAction(Op) && modal.open ? $("#account-progress") : null;
-  const delayed = status && setTimeout(() => {
-    if (!status.isConnected) return;
-    status.hidden = false;
-    status.textContent = Op === "login" ? "正在连接并验证设备组，请稍候…" : "正在验证账号信息，请稍候…";
-  }, 900);
   try {
     const answer = await call("action", { Op, ...params });
     if (!keep && modal.open) modal.close();
@@ -201,8 +218,6 @@ async function action(Op, params = {}, msg = "设置已保存", keep = false) {
     warn(e.message);
     return null;
   } finally {
-    if (delayed) clearTimeout(delayed);
-    if (status) status.hidden = true;
     busy = false;
     document.body.classList.remove("waiting");
   }
@@ -263,7 +278,13 @@ async function refresh(force = false) {
   }
   polling = true;
   try {
-    const s = await call("state");
+    const requested = view;
+    let s = await call("state");
+    if (requested !== view) return;
+    if (view === "auto") {
+      if (s.HasSystem && !s.Enabled && s.Mode === "off" && !s.Download?.Running) s = await call("state", null, key, "system");
+      view = s.SystemView ? "system" : "group";
+    }
     collect(s);
     S = s;
     lastUpdated = Date.now();
@@ -322,11 +343,11 @@ function render() {
     renderStandalone();
     return;
   }
-  if (!classic()) pages.downloads = ["down", "多路下载"];
+  if (!classic() || S.SystemView) pages.downloads = ["down", "多路下载"];
   else if (page === "downloads") page = "overview";
   if (page === "device" && !devices().some((d) => d.ID === focusID)) page = "overview";
   pages.rules[1] = modeName("rules");
-  const links = classic()
+  const links = classic() && !S.SystemView
     ? ["overview", "rules", "events", "diagnose"]
     : ["overview", "downloads", "rules", "events", "diagnose"];
   setHTML(
@@ -340,7 +361,7 @@ function render() {
   );
   $("footer [data-page=settings]").classList.toggle("selected", page === "settings");
   $("#title").textContent = pages[page][1];
-  setHTML($("#link-account"), icon("hub", 16) + "<span>" + esc(S.AccountName || "登录 / 建组") + "</span>");
+  setHTML($("#link-group"), icon("hub", 16) + "<span>" + esc(S.SystemView ? "设备组 · 系统加速" : "设备组") + "</span>");
   const route = routeState();
   setHTML($("#health"), badge(route.label, route.active ? "" : route.warn ? "warn" : "neutral"));
   $("[data-act=check]").disabled = !can();
@@ -373,7 +394,7 @@ async function boot() {
   if (ticket) history.replaceState(null, "", location.pathname);
   try {
     if (ticket) {
-      const res = await call("login", {}, ticket);
+      const res = await call("session", {}, ticket);
       key = res.Key;
       try {
         sessionStorage.setItem("linkflow.session", key);
@@ -386,6 +407,10 @@ async function boot() {
     if (!key) {
       end("请从汇流应用打开控制台，或在终端执行 linkflow url。");
       return;
+    }
+    if (navigator.userAgent.includes("Windows")) {
+      document.title = "汇流 LinkFlow · " + location.port;
+      setTimeout(() => { document.title = S?.Name ? "汇流 LinkFlow · " + S.Name : "汇流 LinkFlow"; }, 3000);
     }
     bindActions();
     loop = setInterval(() => refresh(), 1100);
