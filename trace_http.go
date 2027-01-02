@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptrace"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/mouseshuo/LinkFlow/internal/segments"
@@ -25,9 +27,70 @@ func (job *traceSpan) observe(ctx context.Context, info segments.Request) (conte
 		if h := a.hop; h != nil {
 			h.mu.Lock()
 			h.row.Written = n
-			h.finish(traceEnd(err))
+			end := traceEnd(err)
+			if err != nil {
+				if h.row.Cause == "" {
+					h.row.Cause = transferCause(ctx, err)
+					switch {
+					case h.row.Cause == "range-fallback":
+					case h.row.HTTP != 0 && h.row.HTTP != http.StatusOK && h.row.HTTP != http.StatusPartialContent:
+						h.row.Cause = "status"
+					case h.row.Cause == "request" && h.row.HTTP == http.StatusPartialContent && h.rx.Load() < info.End-info.Start:
+						h.row.Cause = "truncated"
+					}
+				}
+				switch h.row.Cause {
+				case "stall", "user-cancel", "sibling-cancel", "route-change", "cancel":
+					end = "cancel"
+				case "timeout":
+					end = "timeout"
+				}
+			}
+			h.finish(end)
 			h.mu.Unlock()
 		}
+	}
+}
+
+// The segment worker returns sanitized retry sentinels, so classify transport
+// errors while they are still available. Never save error strings.
+func transferCause(ctx context.Context, err error) string {
+	if ctx.Err() != nil {
+		switch cause := context.Cause(ctx); {
+		case errors.Is(cause, errUserCancel):
+			return "user-cancel"
+		case errors.Is(cause, errRouteChanged):
+			return "route-change"
+		case errors.Is(cause, errTransferStall):
+			return "stall"
+		case errors.Is(cause, context.DeadlineExceeded):
+			return "timeout"
+		case errors.Is(cause, context.Canceled):
+			return "cancel"
+		default:
+			// Only the parallel segment coordinator cancels this context
+			// with another request's failure.
+			return "sibling-cancel"
+		}
+	}
+	if code := segments.FailureKind(err); code != "" {
+		return code
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		return "truncated"
+	}
+	if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) {
+		return "reset"
+	}
+	return traceEnd(err)
+}
+
+func (h *traceHTTP) failed(ctx context.Context, err error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.row.Cause == "" {
+		h.row.Cause = transferCause(ctx, err)
+		h.publish()
 	}
 }
 
@@ -64,6 +127,7 @@ func (t traceTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	trace := &httptrace.ClientTrace{
 		GotConn: func(info httptrace.GotConnInfo) {
 			h.mu.Lock()
+			h.row.ReadyUS = h.us()
 			h.row.Lane = h.s.alias(assignedLane(info.Conn))
 			h.publish()
 			h.mu.Unlock()
@@ -76,24 +140,31 @@ func (t traceTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		},
 	}
 	resp, err := t.RoundTripper.RoundTrip(r.WithContext(httptrace.WithClientTrace(ctx, trace)))
-	if err == nil {
+	if err != nil {
+		h.failed(r.Context(), err)
+	} else {
 		h.mu.Lock()
 		h.row.HTTP = resp.StatusCode
+		h.row.FullBody = a.info.Kind == "probe" && resp.StatusCode == http.StatusOK
 		h.publish()
 		h.mu.Unlock()
-		resp.Body = &traceBody{resp.Body, x}
+		resp.Body = &traceBody{resp.Body, h, r.Context()}
 	}
 	return resp, err
 }
 
 type traceBody struct {
 	io.ReadCloser
-	x *traceSpan
+	h   *traceHTTP
+	ctx context.Context
 }
 
 func (b *traceBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
-	b.x.received(n)
+	b.h.received(n)
+	if err != nil && err != io.EOF {
+		b.h.failed(b.ctx, err)
+	}
 	return n, err
 }
 

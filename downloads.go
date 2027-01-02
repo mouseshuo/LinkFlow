@@ -45,7 +45,7 @@ type transferManager struct {
 	totals   *transferTotals
 	mu       sync.Mutex
 	job      transferView
-	cancel   context.CancelFunc
+	cancel   context.CancelCauseFunc
 	done     chan struct{}
 	receipts []downloadReceipt
 }
@@ -113,10 +113,13 @@ func (m *transferManager) view() transferView {
 	return s
 }
 func (m *transferManager) cancelJob() <-chan struct{} {
+	return m.interrupt(errUserCancel)
+}
+func (m *transferManager) interrupt(cause error) <-chan struct{} {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.cancel != nil {
-		m.cancel()
+		m.cancel(cause)
 	}
 	if m.done == nil {
 		c := make(chan struct{})
@@ -301,7 +304,7 @@ func (a *controller) startFile(req downloadRequest, url, dir string, client *htt
 	if err != nil {
 		return errors.New("无法创建临时文件，请检查磁盘空间和权限")
 	}
-	ctx, cancel := context.WithCancel(a.ctx)
+	ctx, cancel := context.WithCancelCause(a.ctx)
 	m.cancel = cancel
 	m.done = make(chan struct{})
 	m.job = transferView{Name: req.Name, State: "准备中", Message: "正在检测服务器是否支持分段。", Started: time.Now(), Total: -1, Running: true, Mobile: runtime.GOOS == "android"}
@@ -311,15 +314,22 @@ func (a *controller) startFile(req downloadRequest, url, dir string, client *htt
 	go m.run(ctx, cancel, client, file, dst, url, req)
 	return nil
 }
-func (m *transferManager) run(ctx context.Context, cancel context.CancelFunc, client *http.Client, f *os.File, dst, src string, req downloadRequest) {
+
+var (
+	errUserCancel    = errors.New("download canceled by user")
+	errRouteChanged  = errors.New("download route changed")
+	errTransferStall = errors.New("download progress stalled")
+)
+
+func (m *transferManager) run(ctx context.Context, cancel context.CancelCauseFunc, client *http.Client, f *os.File, dst, src string, req downloadRequest) {
 	workers := req.Workers
-	defer cancel()
+	defer cancel(nil)
 	defer client.CloseIdleConnections()
 	lastAt := time.Now()
 	var previous int64
 	var hash string
 	// Cancel stalled response bodies too, not just connection setup.
-	guard := time.AfterFunc(100*time.Second, cancel)
+	guard := time.AfterFunc(100*time.Second, func() { cancel(errTransferStall) })
 	defer guard.Stop()
 	report := func(p segments.Progress) {
 		m.mu.Lock()
@@ -441,6 +451,8 @@ func (m *transferManager) run(ctx context.Context, cancel context.CancelFunc, cl
 	if job != nil {
 		if err == nil {
 			job.row.Written = m.job.Received
+		} else {
+			job.row.Cause = transferCause(ctx, err)
 		}
 		job.finish(traceEnd(err))
 	}

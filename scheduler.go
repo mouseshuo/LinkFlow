@@ -3,12 +3,14 @@ package main
 import (
 	"context"
 	"errors"
-	"github.com/hashicorp/yamux"
+	"io"
 	"math"
 	"net"
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/hashicorp/yamux"
 )
 
 type exit struct {
@@ -342,6 +344,7 @@ func (c *measuredConn) Close() error {
 		c.total.Active.Add(-1)
 		c.lane.Active.Add(-1)
 		if c.trace != nil {
+			c.trace.closeUS.CompareAndSwap(0, c.trace.us()+1)
 			c.trace.release()
 		}
 	})
@@ -352,6 +355,13 @@ func (c *measuredConn) CloseWrite() error { return closeWrite(c.Conn) }
 func remoteDial(sess *yamux.Session, kind, dest string) (net.Conn, error) {
 	return guardedDial(sess, kind, dest, "", ipPlan{})
 }
+
+// Keep the existing public error and scheduler classification while giving
+// local diagnostics a bounded reason for a failed response frame.
+type peerDialFailure string
+
+func (peerDialFailure) Error() string { return "远端出口未能建立连接" }
+
 func guardedDial(sess *yamux.Session, kind, dest, guard string, plan ipPlan) (net.Conn, error) {
 	s, err := sess.OpenStream()
 	if err != nil {
@@ -384,7 +394,16 @@ func guardedDial(sess *yamux.Session, kind, dest, guard string, plan ipPlan) (ne
 			}
 			return nil, errPeerUnclassified
 		}
-		return nil, errors.New("远端出口未能建立连接")
+		if err == nil {
+			return nil, peerDialFailure("refused")
+		}
+		if traceEnd(err) == "timeout" {
+			return nil, peerDialFailure("timeout")
+		}
+		if sess.IsClosed() || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return nil, peerDialFailure("session")
+		}
+		return nil, peerDialFailure("frame")
 	}
 	s.SetDeadline(time.Time{})
 	stream := dataStream(s, r.Framed)

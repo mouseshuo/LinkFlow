@@ -29,18 +29,21 @@ type traceStore struct {
 }
 
 type traceSession struct {
-	id        string
-	expires   time.Time
-	stopped   atomic.Bool
-	native    bool
-	seed      maphash.Seed
-	lanes     map[string]string
-	mu        sync.Mutex
-	rows      []traceRow
-	live      map[*traceSpan]traceRow
-	timer     *time.Timer
-	dropped   int
-	untracked int
+	id          string
+	expires     time.Time
+	stopped     atomic.Bool
+	native      bool // immutable after install, used on the download path
+	nativeLanes int
+	// Read and written only under traceStore.control.
+	nativeState, nativeError string
+	seed                     maphash.Seed
+	lanes                    map[string]string
+	mu                       sync.Mutex
+	rows                     []traceRow
+	live                     map[*traceSpan]traceRow
+	timer                    *time.Timer
+	dropped                  int
+	untracked                int
 }
 
 type traceRow struct {
@@ -49,7 +52,11 @@ type traceRow struct {
 	Bridge                                      string `json:",omitempty"`
 	Site                                        string `json:",omitempty"`
 	Lane, Path, Reason, End                     string
+	TriedLane                                   string `json:",omitempty"`
+	Cause                                       string `json:",omitempty"`
+	NoReply, FullBody                           bool   `json:",omitempty"`
 	StartedMS, DialUS, FirstUS, LastUS, TotalUS int64
+	ReadyUS, CloseUS                            int64
 	OffsetUS                                    int64 `json:",omitempty"`
 	RX, TX                                      int64
 	Attempt                                     int
@@ -72,6 +79,10 @@ type traceTry struct {
 type traceReport struct {
 	Session        string
 	Active, Native bool
+	NativeState    string
+	NativeError    string `json:",omitempty"`
+	NativeLanes    int    `json:",omitempty"`
+	SessionMissing bool   `json:",omitempty"`
 	ExpiresMS      int64
 	Dropped        int
 	LaneOrder      []traceLane
@@ -243,6 +254,7 @@ type traceSpan struct {
 	start               time.Time
 	row                 traceRow
 	first, last, rx, tx atomic.Int64
+	closeUS             atomic.Int64
 	ops                 atomic.Int32
 	end                 atomic.Pointer[string]
 	once                sync.Once
@@ -253,7 +265,7 @@ func (s *traceSession) begin(kind, parent, site string) *traceSpan {
 		return nil
 	}
 	now := time.Now()
-	r := traceRow{Kind: kind, ID: traceID(), Parent: parent, Lane: "unknown", StartedMS: now.UnixMilli(), DialUS: -1, FirstUS: -1, BodyUS: -1, LastUS: -1}
+	r := traceRow{Kind: kind, ID: traceID(), Parent: parent, Lane: "unknown", StartedMS: now.UnixMilli(), DialUS: -1, ReadyUS: -1, CloseUS: -1, FirstUS: -1, BodyUS: -1, LastUS: -1}
 	if site != "" {
 		r.Site = s.tag(site)
 	}
@@ -280,6 +292,10 @@ func (x *traceSpan) snapshot(r traceRow, reason string) traceRow {
 		r.FirstUS = x.first.Load() - 1
 	}
 	r.LastUS = x.last.Load() - 1
+	r.CloseUS = x.closeUS.Load() - 1
+	if reason != "in-flight" && (r.Kind == "wire" || r.Kind == "shared") {
+		r.NoReply = r.RX == 0 && r.TX > 0
+	}
 	r.TotalUS = x.us()
 	return r
 }
@@ -289,6 +305,7 @@ func (x *traceSpan) finish(reason string) {
 }
 
 func traceEnd(err error) string {
+	var peerErr peerDialFailure
 	switch {
 	case err == nil:
 		return "ok"
@@ -302,6 +319,8 @@ func traceEnd(err error) string {
 		return "destination"
 	case errors.Is(err, errPeerUnclassified):
 		return "unclassified"
+	case errors.As(err, &peerErr):
+		return string(peerErr)
 	}
 	var ne net.Error
 	if errors.As(err, &ne) && ne.Timeout() {
@@ -334,6 +353,7 @@ func (x *traceSpan) dial(at time.Time, err error) {
 		x.finish(traceEnd(err))
 		return
 	}
+	x.row.ReadyUS = x.us()
 	x.ops.Store(1)
 	x.publish()
 }
@@ -356,7 +376,7 @@ func (x *traceSpan) release() {
 		if e := x.end.Load(); e != nil {
 			reason = *e
 		}
-		if x.rx.Load() == 0 && x.tx.Load() > 0 {
+		if x.rx.Load() == 0 && x.tx.Load() > 0 && reason == "closed" && x.row.Cause == "" {
 			reason = "no-reply"
 		}
 		x.finish(reason)

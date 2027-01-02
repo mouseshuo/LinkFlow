@@ -80,7 +80,7 @@ func TestTraceFileAndPrivacy(t *testing.T) {
 				t.Fatal(x)
 			}
 		case "http":
-			if x.Request == nil || x.Lane != "e1" || x.DialUS < 0 || x.FirstUS < 0 || x.OffsetUS < 0 {
+			if x.Request == nil || x.Lane != "e1" || x.DialUS < 0 || x.ReadyUS < x.DialUS || x.FirstUS < x.ReadyUS || x.OffsetUS < 0 {
 				t.Fatal(x)
 			}
 			if x.HTTP == 302 {
@@ -91,7 +91,7 @@ func TestTraceFileAndPrivacy(t *testing.T) {
 				t.Fatal(x)
 			}
 		case "wire":
-			if x.Lane != "e1" || x.DialUS < 0 || x.FirstUS < 0 || x.RX <= 15 || x.TX == 0 || x.Attempt != 1 {
+			if x.Lane != "e1" || x.DialUS < 0 || x.ReadyUS < x.DialUS || x.FirstUS < x.ReadyUS || x.CloseUS < x.ReadyUS || x.CloseUS > x.TotalUS || x.RX <= 15 || x.TX == 0 || x.Attempt != 1 {
 				t.Fatal(x)
 			}
 		}
@@ -197,14 +197,21 @@ func TestTraceWireFailureAndClose(t *testing.T) {
 
 func TestTraceExactJoin(t *testing.T) {
 	rows := []traceRow{
-		{ID: "a", Kind: "http"}, {ID: "b", Kind: "http"}, {ID: "c", Kind: "http", Lane: "unknown"},
+		{ID: "a", Kind: "http", Path: "native"}, {ID: "b", Kind: "http", Path: "native"}, {ID: "c", Kind: "http", Lane: "unknown"},
 		{ID: "a", Kind: "native", Path: "shared", Bridge: "one", Lane: "unknown"},
 		{ID: "b", Kind: "native", Path: "wifi", Bridge: "two", Lane: "e1", Tries: []traceTry{{Path: "shared"}, {Path: "wifi", Lane: "e1"}}},
 		{ID: "one", Kind: "shared", Lane: "e7"}, {ID: "two", Kind: "shared", Lane: "e6"},
+		{ID: "d", Kind: "http", Path: "system-fallback", RX: 123, Written: 123},
+		{ID: "d", Kind: "native", Path: "shared", Bridge: "lost", Lane: "unknown", Tries: []traceTry{{Path: "shared"}}},
+		{ID: "lost", Kind: "shared", Lane: "e9"},
+		{ID: "a", Kind: "http", Path: "client", Lane: "e8"},
 	}
 	linkExits(rows)
 	if rows[0].Lane != "e7" || rows[1].Lane != "e1" || rows[2].Lane != "unknown" || rows[4].Tries[0].Lane != "e6" {
 		t.Fatal(rows)
+	}
+	if rows[7].Lane != "unknown" || rows[7].TriedLane != "e9" || rows[8].Tries[0].Lane != "e9" || rows[10].Lane != "e8" {
+		t.Fatal("attempt confused with payload route", rows)
 	}
 }
 

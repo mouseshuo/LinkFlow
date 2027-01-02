@@ -137,6 +137,48 @@ func (d *desktopSystem) openPool(ctx context.Context, dest string) (net.Conn, er
 	return d.openPoolStream(ctx, dest, nil)
 }
 
+// Collapse concurrent misses into one bounded renewal. The shared work uses
+// the controller's lifetime, while each caller can abandon its own wait.
+func (p *groupPool) ensureReady(ctx context.Context, lend bool, renew func()) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	if p.readyLocked(lend) {
+		p.mu.Unlock()
+		return nil
+	}
+	done := p.renewing
+	if done == nil {
+		done = make(chan struct{})
+		p.renewing = done
+		go func() {
+			p.changes.Lock()
+			if !p.ready(lend) {
+				renew()
+			}
+			p.changes.Unlock()
+			p.mu.Lock()
+			p.renewing = nil
+			close(done)
+			p.mu.Unlock()
+		}()
+	}
+	p.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-done:
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !p.ready(lend) {
+			return errors.New("系统调度尚未就绪")
+		}
+		return nil
+	}
+}
+
 func (d *desktopSystem) openPoolStream(ctx context.Context, dest string, file *traceSpan) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(dest)
 	if err != nil || !validWeb(dest) {
@@ -166,14 +208,8 @@ func (d *desktopSystem) openPoolStream(ctx context.Context, dest string, file *t
 	if ip == "" {
 		return nil, errors.New("no public destination")
 	}
-	lend := file == nil
-	if !d.pool.ready(lend) {
-		d.pool.changes.Lock()
-		d.renewPool()
-		d.pool.changes.Unlock()
-		if !d.pool.ready(lend) {
-			return nil, errors.New("系统调度尚未就绪")
-		}
+	if err := d.pool.ensureReady(ctx, file == nil, d.renewPool); err != nil {
+		return nil, err
 	}
 	op := "group-open|" + d.pool.secret + "|" + ip + "|" + port
 	if file != nil {
@@ -287,6 +323,10 @@ func (d *desktopSystem) serveExit(c net.Conn) {
 	}
 	defer stream.Close()
 	if _, err = c.Write([]byte{1}); err != nil {
+		if x != nil {
+			x.row.Cause = "confirm-write"
+			x.ended(err)
+		}
 		return
 	}
 	c.SetDeadline(time.Time{})

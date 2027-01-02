@@ -23,7 +23,7 @@ func (f *flowScope) reset(parent context.Context) {
 func (a *controller) detachFlowsLocked() {
 	a.forward.reset(a.ctx)
 	if !a.solo {
-		a.download.cancelJob()
+		a.download.interrupt(errRouteChanged)
 	}
 }
 

@@ -50,6 +50,24 @@ var (
 	errFile     = errors.New("temporary file operation failed")
 )
 
+// FailureKind exposes only stable categories. Returning the original HTTP
+// error to callers could disclose a signed URL. Keep retry sentinels private.
+func FailureKind(err error) string {
+	switch {
+	case errors.Is(err, errFallback):
+		return "range-fallback"
+	case errors.Is(err, errResponse):
+		return "invalid"
+	case errors.Is(err, errRead):
+		return "truncated"
+	case errors.Is(err, errFile):
+		return "file"
+	case errors.Is(err, errRequest):
+		return "request"
+	}
+	return ""
+}
+
 type download struct {
 	client *http.Client
 	url    string

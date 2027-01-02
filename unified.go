@@ -21,6 +21,7 @@ type groupPool struct {
 	listener  net.Listener
 	secret    string
 	mu        sync.Mutex
+	renewing  chan struct{}
 	refreshed time.Time
 	lending   bool
 }
@@ -262,5 +263,9 @@ func (d *desktopSystem) control(cmd command, actor string) error {
 func (p *groupPool) ready(lend bool) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.readyLocked(lend)
+}
+
+func (p *groupPool) readyLocked(lend bool) bool {
 	return time.Since(p.refreshed) < 9*time.Second && (!lend || p.lending)
 }

@@ -188,16 +188,45 @@ func sessionDone(c net.Conn) <-chan struct{} {
 	return nil
 }
 
+func bridgeTrace(c net.Conn) *traceSpan {
+	switch v := c.(type) {
+	case *authorizedConn:
+		return bridgeTrace(v.Conn)
+	case *sharedStream:
+		return v.trace
+	case *measuredConn:
+		return v.trace
+	}
+	return nil
+}
+
+type bridgeResult struct {
+	side string
+	err  error
+}
+
 func bridgeTCP(left, right net.Conn) {
 	const idle, writeTimeout = 4 * time.Minute, 90 * time.Second
+	span := bridgeTrace(right)
+	if span != nil {
+		// A half-close can close the measured socket before both pumps
+		// return. Retain the row until the bridge has chosen its first cause.
+		if span.ops.Add(1) == 1 {
+			// Authorization was revoked before the bridge started.
+			span.ops.Add(-1)
+			span = nil
+		} else {
+			defer span.release()
+		}
+	}
 	// Keep one monotonic activity clock. Avoid resetting a read deadline on
 	// both sockets for every chunk of a one-way download.
 	start := time.Now()
 	var last atomic.Int64
 	timer := time.NewTimer(idle)
 	defer timer.Stop()
-	done := make(chan error, 2)
-	pump := func(dst, src net.Conn) error {
+	done := make(chan bridgeResult, 2)
+	pump := func(dst, src net.Conn, readSide, writeSide string) bridgeResult {
 		buf := make([]byte, bridgeChunk)
 		for {
 			n, err := src.Read(buf)
@@ -206,41 +235,60 @@ func bridgeTCP(left, right net.Conn) {
 				last.Store(int64(now.Sub(start)))
 				dst.SetWriteDeadline(now.Add(writeTimeout))
 				if sent, e := dst.Write(buf[:n]); e != nil {
-					return e
+					return bridgeResult{writeSide, e}
 				} else if sent != n {
-					return io.ErrShortWrite
+					return bridgeResult{writeSide, io.ErrShortWrite}
 				}
 				last.Store(int64(time.Since(start)))
 			}
 			if err == io.EOF {
 				dst.SetWriteDeadline(time.Now().Add(writeTimeout))
-				return closeWrite(dst)
+				return bridgeResult{writeSide, closeWrite(dst)}
 			}
 			if err != nil {
-				return err
+				return bridgeResult{readSide, err}
 			}
 		}
 	}
 	leftDone, rightDone := sessionDone(left), sessionDone(right)
-	go func() { done <- pump(left, right) }()
-	go func() { done <- pump(right, left) }()
+	go func() { done <- pump(left, right, "exit-read", "downstream-write") }()
+	go func() { done <- pump(right, left, "downstream-read", "exit-write") }()
 	remaining := 2
+	result := bridgeResult{side: "normal"}
 	for remaining > 0 {
 		select {
-		case err := <-done:
+		case step := <-done:
 			remaining--
-			if err == nil {
+			if step.err == nil {
 				continue
 			}
+			result = step
 		case <-timer.C:
 			if wait := idle - (time.Since(start) - time.Duration(last.Load())); wait > 0 {
 				timer.Reset(wait)
 				continue
 			}
+			result.side = "idle"
 		case <-leftDone:
+			result.side = "downstream-session"
 		case <-rightDone:
+			result.side = "exit-session"
 		}
 		break
+	}
+	if span != nil {
+		// Deadline errors from stopping the other pump are consequences.
+		// Save the observed initiating event before generating any of them.
+		span.row.Cause = result.side
+		reason := "eof"
+		if result.err != nil {
+			reason = traceEnd(result.err)
+		} else if result.side != "normal" {
+			reason = result.side
+		}
+		span.end.Store(&reason)
+		span.closeUS.CompareAndSwap(0, span.us()+1)
+		span.publish()
 	}
 	// yamux Close alone won't interrupt a pending read after a local FIN.
 	left.SetDeadline(time.Now())

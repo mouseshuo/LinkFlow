@@ -22,15 +22,16 @@ func (a *controller) traceAction(ctx context.Context, op string) (traceReport, e
 		}
 		view := a.state()
 		s := newTrace(view.Lanes)
+		s.nativeState = "unsupported"
 		// An old service ignores the optional request. Do not change the
 		// lease, the routing path or the peer protocol in that case.
 		if a.unifiedHost() {
-			r, ok := a.desktop.nativeTrace(ctx, s, "start")
-			s.native = ok && r.Active
+			s.startNative(ctx, view.Lanes, a.desktop.nativeTrace)
 		}
 		t.install(s)
 		r := s.report()
 		r.Native = s.native
+		r.NativeState, r.NativeError = s.nativeState, s.nativeError
 		r.LaneOrder = s.laneOrder(view)
 		return r, nil
 	}
@@ -38,17 +39,12 @@ func (a *controller) traceAction(ctx context.Context, op string) (traceReport, e
 	if s == nil || !time.Now().Before(s.expires) {
 		return traceReport{}, errors.New("没有可读的连接诊断，请先执行 trace-start")
 	}
-	action := "read"
 	if op == "trace-stop" {
-		action = "stop"
 		s.stop()
 	}
-	var native traceReport
-	var available bool
-	if s.native {
-		native, available = a.desktop.nativeTrace(ctx, s, action)
-	}
+	native, available := s.readNative(ctx, a.desktop.nativeTrace)
 	r := s.report()
+	r.NativeState, r.NativeError = s.nativeState, s.nativeError
 	r.LaneOrder = s.laneOrder(a.state())
 	if available {
 		r.Native = true
@@ -57,6 +53,73 @@ func (a *controller) traceAction(ctx context.Context, op string) (traceReport, e
 		linkExits(r.Rows)
 	}
 	return r, nil
+}
+
+type traceRPC func(context.Context, *traceSession, string) (traceReport, string)
+
+// Native aliases are one-based indices into the system prefix of the
+// dashboard. Do not let shared aliases occupy them during a startup gap.
+func (s *traceSession) startNative(ctx context.Context, lanes []laneView, call traceRPC) {
+	for i, l := range lanes {
+		if !strings.HasPrefix(l.ID, "system-") {
+			continue
+		}
+		if i != s.nativeLanes {
+			s.nativeState, s.nativeError = "unavailable", "lane-order"
+			return
+		}
+		s.nativeLanes++
+	}
+	if s.nativeLanes == 0 {
+		s.nativeState, s.nativeError = "unavailable", "no-lanes"
+		return
+	}
+	r, failure := call(ctx, s, "start")
+	if failure == "unavailable" {
+		s.nativeState, s.nativeError = "unavailable", "start-unavailable"
+		return
+	}
+	if failure == "" && r.Active && !r.SessionMissing && r.NativeLanes == s.nativeLanes {
+		s.native, s.nativeState = true, "active"
+		return
+	}
+	// A lost reply does not prove that capture was never started. The
+	// transport supplies its own time limit even after the client leaves.
+	s.nativeState, s.nativeError = "unknown", "start-unconfirmed"
+	if failure == "" {
+		s.nativeError = "lane-mismatch"
+	}
+	if stopped, why := call(context.WithoutCancel(ctx), s, "stop"); why == "" && !stopped.Active {
+		s.nativeState = "stopped"
+	}
+}
+
+func (s *traceSession) readNative(ctx context.Context, call traceRPC) (traceReport, bool) {
+	if !s.native && (s.nativeState != "unknown" || !s.stopped.Load()) {
+		return traceReport{}, false
+	}
+	action := "read"
+	if s.stopped.Load() || !s.native {
+		action = "stop"
+	}
+	r, failure := call(ctx, s, action)
+	if failure != "" || action == "stop" && r.Active {
+		s.nativeState, s.nativeError = "unknown", action+"-unconfirmed"
+		return traceReport{}, false
+	}
+	s.nativeState, s.nativeError = "stopped", ""
+	if r.Active {
+		s.nativeState = "active"
+	}
+	if r.SessionMissing {
+		s.nativeError = "session-missing"
+		return traceReport{}, false
+	}
+	if !s.native || r.NativeLanes != s.nativeLanes {
+		s.nativeError = "no-attribution"
+		return traceReport{}, false
+	}
+	return r, true
 }
 
 // Never use proximity, target name, or byte totals to guess a route.
@@ -90,28 +153,47 @@ func linkExits(rows []traceRow) {
 	}
 	for i := range rows {
 		r := &rows[i]
-		if r.Kind == "http" && native[r.ID] != "" {
-			r.Lane = native[r.ID]
+		if r.Kind != "http" {
+			continue
+		}
+		switch r.Path {
+		case "native":
+			if lane := native[r.ID]; lane != "" {
+				r.Lane = lane
+			}
+		case "system-fallback":
+			// The matching attempt did not hand a socket to HTTP. The
+			// replacement connection has no verified native attribution.
+			r.TriedLane, r.Lane = native[r.ID], "unknown"
 		}
 	}
 }
 
-func (d *desktopSystem) nativeTrace(ctx context.Context, s *traceSession, action string) (traceReport, bool) {
+func (d *desktopSystem) nativeTrace(ctx context.Context, s *traceSession, action string) (traceReport, string) {
 	var r traceReport
-	if d.pool == nil || !d.pool.ready(false) {
-		return r, false
+	if d == nil || d.engine == nil || d.engine.legacy == nil || d.pool == nil || !d.pool.ready(false) {
+		return r, "unavailable"
 	}
 	host, _, _ := net.SplitHostPort(d.engine.legacy.address)
 	if host != "127.0.0.1" {
-		return r, false
+		return r, "unavailable"
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	c, err := d.poolSocket(ctx, strings.Join([]string{"group-trace", d.pool.secret, s.id, action}, "|"))
 	if err != nil {
-		return r, false
+		return r, "transport"
 	}
 	defer c.Close()
-	err = json.NewDecoder(io.LimitReader(c, 4<<20)).Decode(&r)
-	return r, err == nil && r.Session == s.id && len(r.Rows) <= traceLimit && r.Dropped >= 0
+	// Missing state must never be interpreted as a confirmed stop.
+	reply := struct {
+		*traceReport
+		Active *bool
+	}{traceReport: &r}
+	err = json.NewDecoder(io.LimitReader(c, 4<<20)).Decode(&reply)
+	if err != nil || reply.Active == nil || r.Session != s.id || len(r.Rows) > traceLimit || r.Dropped < 0 {
+		return traceReport{}, "reply"
+	}
+	r.Active = *reply.Active
+	return r, ""
 }
