@@ -260,7 +260,7 @@ function settings() {
       cardRow("退出设备组", "会通知主机移除此设备。离线退组后，可在主机手动移除。", btn("leave", "退出设备组", "", "danger"), "power");
   const b = S.Bridge || {};
   return `<section class="card options"><h3>设备组</h3>
- ${cardRow(S.SystemView ? "系统加速" : member() ? "已加入设备组" : "主机与配对", S.SystemView ? "管理已配对设备，或切换到扫码组网。" : "在主机生成二维码，其他设备扫码或粘贴连接码加入。", btn("group", "管理设备组", "hub"), "hub")}</section>
+ ${cardRow(S.SystemView ? "系统加速" : member() ? "已加入设备组" : "主机与配对", S.SystemView ? "管理已配对的系统线路。扫码设备组单独调度，切换视图不会改变当前线路。" : "在主机生成二维码，其他设备扫码或粘贴连接码加入。", btn("group", "管理设备组", "hub"), "hub")}</section>
  <section class="card options"><h3>本机与连接</h3>
  ${cardRow(S.Name, role(), btn("rename", "重命名", "edit"), "computer")}${connection}</section>
  <section class="card options"><h3>路由与联动</h3>

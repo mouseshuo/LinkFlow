@@ -405,3 +405,27 @@ func TestFailureCancelsSibling(t *testing.T) {
 	}
 	checkFile(t, f, nil)
 }
+
+func TestSignedRedirectIsResolvedOnce(t *testing.T) {
+	data := []byte("released file")
+	var redirects atomic.Int32
+	s, f := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/release" {
+			http.Redirect(w, r, fmt.Sprintf("/file?temporary=%d", redirects.Add(1)), http.StatusFound)
+			return
+		}
+		if r.URL.RequestURI() != "/file?temporary=1" {
+			t.Error("signed address changed")
+		}
+		start, end := interval(t, w, r, len(data))
+		w.WriteHeader(http.StatusPartialContent)
+		w.Write(data[start:end])
+	})
+	if err := Fetch(t.Context(), s.Client(), s.URL+"/release", f, 4, nil); err != nil {
+		t.Fatal(err)
+	}
+	if redirects.Load() != 1 {
+		t.Fatal("requested a different signed link for a part")
+	}
+	checkFile(t, f, data)
+}

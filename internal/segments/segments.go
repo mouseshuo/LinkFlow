@@ -116,6 +116,10 @@ func (d *download) fetch(ctx context.Context, workers int) error {
 			})
 		})
 		if err == nil && src.total > 0 {
+			// A release endpoint may sign a different redirect URL on every
+			// request. Reuse the exact, already validated probe destination.
+			// Each part still has to match its URL, range, size and validator.
+			d.url = src.target
 			return d.parallel(ctx, src, workers)
 		}
 		if err != errFallback {

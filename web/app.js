@@ -210,9 +210,9 @@ async function action(Op, params = {}, msg = "设置已保存", keep = false) {
   document.body.classList.add("waiting");
   try {
     const answer = await call("action", { Op, ...params });
+    await refresh(true);
     if (!keep && modal.open) modal.close();
     if (msg) notice(msg);
-    await refresh(true);
     return answer;
   } catch (e) {
     warn(e.message);
